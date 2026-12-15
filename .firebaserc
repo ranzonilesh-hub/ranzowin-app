@@ -1,0 +1,18 @@
+{
+  "projects": {
+    "default": "arena-tournament-b31e3"
+  },
+  "targets": {
+    "arena-tournament-b31e3": {
+      "hosting": {
+        "ranzowin": [
+          "ranzowin"
+        ],
+        "arena-tournament-b31e3": [
+          "arena-tournament-b31e3"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

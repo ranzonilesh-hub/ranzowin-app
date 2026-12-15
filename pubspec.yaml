@@ -1,0 +1,41 @@
+﻿name: arena_app
+description: "A new Flutter project."
+publish_to: 'none'
+
+version: 1.0.6+7
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  uuid: ^4.6.0
+  firebase_messaging: ^17.0.1
+  qr_flutter: ^4.1.0
+  url_launcher: ^6.3.3
+  android_id: ^1.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/icon/icon.png
+    - assets/banner/home_banner.jpeg
+    - assets/modes/
+    - assets/games/free_fire.jpeg
+    - assets/games/bgmi.png
+    - assets/modes/bgmi/
+    - assets/modes/free_fire/

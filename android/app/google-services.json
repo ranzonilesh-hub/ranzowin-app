@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "846183750312",
+    "project_id": "arena-tournament-b31e3",
+    "storage_bucket": "arena-tournament-b31e3.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:846183750312:android:865065fa89751a5b29809d",
+        "android_client_info": {
+          "package_name": "com.example.arena_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD_LdkgjvcvqsYtMfN0M0sIgairfYEftZo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

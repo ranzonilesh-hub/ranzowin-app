@@ -1,0 +1,504 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Ban hua player (ban list mein uska uid hai)
+    function isBanned() {
+      return exists(/databases/$(database)/documents/banned_users/$(request.auth.uid));
+    }
+
+    function canCheckOwnBan() {
+      let email = request.auth.token.get('email', '');
+      let value = resource.data.get('value', '');
+      let devicePath = /databases/$(database)/documents/devices/$(request.auth.uid);
+      return (resource.data.get('type', '') == 'email'
+              && email is string
+              && value is string
+              && value.lower() == email.lower())
+        || (resource.data.get('type', '') == 'device'
+            && exists(devicePath)
+            && get(devicePath).data.get('deviceId', '') == value);
+    }
+
+    function tPath(tid) {
+      return /databases/$(database)/documents/tournaments/$(tid);
+    }
+
+    function entryPath(tid) {
+      return /databases/$(database)/documents/tournaments/$(tid)/entries/$(request.auth.uid);
+    }
+
+    function joinTxPath(tid) {
+      return /databases/$(database)/documents/wallet_transactions/$('join_' + tid + '_' + request.auth.uid);
+    }
+
+    function depositBonus(amount) {
+      return amount >= 500 ? 50 :
+             amount >= 200 ? 20 :
+             amount >= 100 ? 10 :
+             amount >= 50 ? 5 : 0;
+    }
+
+    function expectedTeamSize(t) {
+      let ts = t.get('teamSize', 0);
+      let m = t.get('mode', '').upper();
+      return (ts is int && ts >= 1 && ts <= 4) ? ts
+        : m.matches('.*1\\s*VS\\s*1.*') ? 1
+        : m.matches('.*2\\s*VS\\s*2.*') ? 2
+        : m.matches('.*3\\s*VS\\s*3.*') ? 3
+        : m.matches('.*4\\s*VS\\s*4.*') ? 4
+        : m.matches('.*SQUAD.*') ? 4
+        : m.matches('.*DUO.*') ? 2
+        : 1;
+    }
+
+    function expectedTeamIds(uid, size) {
+      return size == 4 ? [uid, uid + '_m1', uid + '_m2', uid + '_m3'].toSet()
+        : size == 3 ? [uid, uid + '_m1', uid + '_m2'].toSet()
+        : size == 2 ? [uid, uid + '_m1'].toSet()
+        : [uid].toSet();
+    }
+
+    // Player apni team ke allowed spots hi players list mein jod sakta hai (completed ya cancelled match mein nahi)
+    function onlyAddsSelf() {
+      let oldPlayers = resource.data.get('players', []);
+      let newPlayers = request.resource.data.players;
+      let expected = expectedTeamIds(request.auth.uid, expectedTeamSize(resource.data));
+      let added = newPlayers.toSet().difference(oldPlayers.toSet());
+      return request.auth != null &&
+        !isBanned() &&
+        !isClosedTournamentStatus(resource.data.get('status', 'upcoming')) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['players']) &&
+        !(request.auth.uid in oldPlayers) &&
+        added.hasOnly(expected) &&
+        added.size() == expected.size() &&
+        oldPlayers.toSet().difference(newPlayers.toSet()).size() == 0 &&
+        newPlayers.size() <= resource.data.maxPlayers;
+    }
+
+    // Wallet se coins ghatana tabhi allowed hai jab usi batch mein tournament join ho raha ho
+    function validCoinJoin(uid) {
+      let tid = request.resource.data.lastJoin;
+      let before = get(tPath(tid)).data;
+      let after = getAfter(tPath(tid)).data;
+      let fee = before.entryFee;
+      let totalFee = fee * expectedTeamSize(before);
+      return request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['balance', 'winnings', 'updatedAt', 'lastJoin', 'lastWithdraw'])
+        && request.resource.data.get('winnings', 0) == resource.data.get('winnings', 0)
+        && tid is string
+        && before.get('isPaid', false) == true
+        && fee is int
+        && fee > 0
+        && request.resource.data.balance is int
+        && request.resource.data.balance >= 0
+        && request.resource.data.balance == resource.data.balance - totalFee
+        && !(request.auth.uid in before.get('players', []))
+        && request.auth.uid in after.players
+        && !exists(entryPath(tid))
+        && existsAfter(entryPath(tid))
+        && existsAfter(joinTxPath(tid));
+    }
+
+    // Withdraw request ke waqt wallet se coins ghatana (sirf winnings se, minimum 50 coins)
+    function validWithdraw(uid) {
+      let wid = request.resource.data.lastWithdraw;
+      let wPath = /databases/$(database)/documents/withdraw_requests/$(wid);
+      let afterW = getAfter(wPath).data;
+      let oldWin = resource.data.get('winnings', 0);
+      return request.auth.uid == uid
+        && !isBanned()
+        && request.resource.data.keys().hasOnly(['balance', 'winnings', 'updatedAt', 'lastJoin', 'lastWithdraw'])
+        && wid is string
+        && !exists(wPath)
+        && existsAfter(wPath)
+        && request.resource.data.balance is int
+        && request.resource.data.balance >= 0
+        && afterW.uid == uid
+        && afterW.amount is int
+        && afterW.amount >= 50
+        && afterW.get('winningsUsed', 0) == afterW.amount
+        && oldWin >= afterW.amount
+        && request.resource.data.balance == resource.data.balance - afterW.amount
+        && request.resource.data.get('winnings', 0) == oldWin - afterW.amount;
+    }
+
+    function validSignupBonus(uid) {
+      let tx = /databases/$(database)/documents/wallet_transactions/$('signup_' + uid);
+      return request.auth != null
+        && request.auth.uid == uid
+        && !isBanned()
+        && existsAfter(tx)
+        && getAfter(tx).data.uid == uid
+        && getAfter(tx).data.type == 'signup'
+        && getAfter(tx).data.amount == 10
+        && request.resource.data.keys().hasOnly(['balance', 'winnings', 'joiningBonus', 'updatedAt'])
+        && request.resource.data.balance is int
+        && request.resource.data.balance >= 10
+        && request.resource.data.get('winnings', 0) == 0
+        && request.resource.data.get('joiningBonus', 0) == 10
+        && ((resource == null && request.resource.data.balance == 10)
+            || (resource != null
+                && request.resource.data.balance == resource.data.balance + 10));
+    }
+
+    function isClosedTournamentStatus(status) {
+      return status is string &&
+        (status.lower().matches('.*(cancel|cancelled|complete|completed|finish|finished|end|ended|result).*'));
+    }
+
+    function validJoinTransaction(txId) {
+      let tid = request.resource.data.tournamentId;
+      let tDoc = get(tPath(tid)).data;
+      let totalFee = tDoc.entryFee * expectedTeamSize(tDoc);
+      return request.auth != null
+        && !isBanned()
+        && request.resource.data.keys().hasOnly(['uid', 'type', 'tournamentId', 'tournamentName', 'amount', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.type == 'join'
+        && tid is string
+        && txId == 'join_' + tid + '_' + request.auth.uid
+        && tDoc.get('isPaid', false) == true
+        && tDoc.entryFee is int
+        && tDoc.entryFee > 0
+        && request.resource.data.amount is int
+        && request.resource.data.amount == totalFee
+        && getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance
+           == get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance - request.resource.data.amount;
+    }
+
+    function validAdminWalletTransaction() {
+      return request.resource.data.uid is string
+        && request.resource.data.type in ['prize', 'refund', 'deposit', 'manual_grant']
+        && request.resource.data.amount is int
+        && request.resource.data.amount >= 0;
+    }
+
+    function validManualGrantTransaction(txId) {
+      return txId.matches('^manual_')
+        && validAdminWalletTransaction()
+        && request.resource.data.type == 'manual_grant'
+        && request.resource.data.keys().hasOnly([
+        'uid', 'type', 'amount', 'balanceAdded', 'winningsAdded',
+        'reference', 'grantedBy', 'createdAt'
+        ])
+        && request.resource.data.balanceAdded is int
+        && request.resource.data.winningsAdded is int
+        && request.resource.data.balanceAdded >= 0
+        && request.resource.data.winningsAdded >= 0
+        && request.resource.data.balanceAdded <= 100000
+        && request.resource.data.winningsAdded <= 100000
+        && request.resource.data.amount
+         == request.resource.data.balanceAdded + request.resource.data.winningsAdded;
+    }
+
+    // Rank tab ke liye: sabhi tournaments ki entries padh sakte hain
+    match /{path=**}/entries/{entryId} {
+      allow read: if request.auth != null;
+    }
+
+    match /config/{docId} {
+      allow read: if docId in ['home', 'legal', 'app_update'] || request.auth != null;
+      allow write: if isAdmin();
+    }
+
+    // Wallet: balance badhana sirf admin, ghatana sirf coin-join ya withdraw ke saath (ban player nahi)
+    match /wallets/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create: if isAdmin() || validSignupBonus(uid);
+      allow update: if isAdmin() || validSignupBonus(uid)
+                    || (request.auth != null && !isBanned()
+                        && (validCoinJoin(uid) || validWithdraw(uid)));
+    }
+
+    // Coins ka record: join (player), prize aur refund (sirf admin)
+    match /wallet_transactions/{txId} {
+      allow read: if request.auth != null
+                  && (resource.data.uid == request.auth.uid || isAdmin());
+
+      allow create: if isAdmin()
+        && validAdminWalletTransaction()
+        && (validManualGrantTransaction(txId)
+            || request.resource.data.type in ['prize', 'refund', 'deposit']);
+
+      allow create: if request.auth != null
+        && txId == 'signup_' + request.auth.uid
+        && !isBanned()
+        && request.resource.data.keys().hasOnly(['uid', 'type', 'amount', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.type == 'signup'
+        && request.resource.data.amount == 10;
+
+      allow create: if validJoinTransaction(txId);
+
+      allow update, delete: if false;
+    }
+
+    // Coins add karne ki requests (document ka naam = UTR, isliye ek UTR sirf ek baar)
+    match /deposit_requests/{utr} {
+      allow read: if request.auth != null
+                  && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+                    && !isBanned()
+                    && utr.matches('^[0-9]{12}$')
+                    && request.resource.data.keys().hasOnly(['uid', 'email', 'amount', 'payPaise', 'baseCoins', 'bonus', 'utr', 'status', 'createdAt'])
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.utr == utr
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.amount is int
+                    && request.resource.data.amount >= 10
+                    && request.resource.data.amount <= 500
+                    && request.resource.data.payPaise is int
+                    && request.resource.data.payPaise == request.resource.data.amount * 100
+                    && request.resource.data.baseCoins is int
+                    && request.resource.data.baseCoins == request.resource.data.amount
+                    && request.resource.data.bonus is int
+                    && request.resource.data.bonus == depositBonus(request.resource.data.amount);
+      allow update: if isAdmin()
+                    && resource.data.status == 'pending'
+                    && request.resource.data.status in ['approved', 'rejected']
+                    && request.resource.data.uid == resource.data.uid
+                    && request.resource.data.amount == resource.data.amount
+                    && request.resource.data.utr == resource.data.utr
+                    && (request.resource.data.status == 'rejected'
+                        || (request.resource.data.status == 'approved'
+                            && request.resource.data.coins is int
+                            && request.resource.data.coins
+                               == resource.data.amount + depositBonus(resource.data.amount)
+                            && request.resource.data.baseCoins == resource.data.amount
+                            && request.resource.data.bonus == depositBonus(resource.data.amount)));
+      allow delete: if false;
+    }
+
+    // Coins withdraw / redeem karne ki requests (Minimum 50 coins, sirf winnings, UPI ya Google Play Redeem)
+    match /withdraw_requests/{wid} {
+      allow read: if request.auth != null
+                  && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+                    && !isBanned()
+                    && request.resource.data.keys().hasOnly(['uid', 'email', 'amount', 'winningsUsed', 'method', 'upiId', 'redeemCode', 'status', 'createdAt'])
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.amount is int
+                    && request.resource.data.amount >= 50
+                    && request.resource.data.winningsUsed == request.resource.data.amount
+                    && request.resource.data.method in ['upi', 'redeem']
+                    && getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance
+                       == get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.balance - request.resource.data.amount
+                    && getAfter(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.get('winnings', 0)
+                       == get(/databases/$(database)/documents/wallets/$(request.auth.uid)).data.get('winnings', 0) - request.resource.data.amount;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Payout details (UPI / bank): sirf player khud aur admin dekh sakte hain
+    match /payout_details/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['upiId', 'bankHolder', 'bankAccount', 'ifsc', 'updatedAt'])
+        && request.resource.data.upiId is string
+        && request.resource.data.upiId.size() <= 80
+        && request.resource.data.bankHolder is string
+        && request.resource.data.bankHolder.size() <= 80
+        && request.resource.data.bankAccount is string
+        && request.resource.data.bankAccount.size() <= 20
+        && request.resource.data.ifsc is string
+        && request.resource.data.ifsc.size() <= 11;
+      allow delete: if false;
+    }
+
+    // Device ID + email (ban system ke liye)
+    match /devices/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['deviceId', 'email', 'updatedAt'])
+        && request.resource.data.deviceId is string
+        && request.resource.data.deviceId.size() >= 8
+        && request.resource.data.deviceId.size() <= 64
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 120;
+      allow delete: if false;
+    }
+
+    // Email, mobile aur device ke one-time registration claims
+    match /registration_claims/{claimKey} {
+      allow get: if request.auth != null &&
+        (resource == null || resource.data.uid == request.auth.uid);
+      allow list: if false;
+      allow create: if request.auth != null
+        && request.resource.data.claimKey == claimKey
+        && request.resource.data.uid == request.auth.uid
+        && !exists(/databases/$(database)/documents/registration_claims/$(claimKey))
+        && ((claimKey.matches('^email_[^/]{3,120}$')
+             && request.resource.data.keys().hasOnly(['claimKey', 'uid', 'email', 'createdAt'])
+             && request.resource.data.email is string
+             && request.resource.data.email.size() <= 120)
+          || (claimKey.matches('^phone_[+]?[0-9]{10,15}$')
+             && request.resource.data.keys().hasOnly(['claimKey', 'uid', 'phone', 'createdAt'])
+             && request.resource.data.phone is string
+             && request.resource.data.phone.matches('^[+]?[0-9]{10,15}$'))
+          || (claimKey.matches('^device_[A-Za-z0-9_-]{8,64}$')
+             && request.resource.data.keys().hasOnly(['claimKey', 'uid', 'deviceId', 'createdAt'])
+             && request.resource.data.deviceId is string
+             && request.resource.data.deviceId.size() >= 8
+             && request.resource.data.deviceId.size() <= 64));
+      allow update, delete: if false;
+    }
+
+    // Ban list: player sirf ek key check kar sakta hai, list sirf admin dekh sakta hai
+    match /bans/{key} {
+      allow get: if request.auth != null &&
+        (resource == null || isAdmin() || canCheckOwnBan());
+      allow list: if request.auth != null && isAdmin();
+      allow create, update, delete: if request.auth != null && isAdmin();
+    }
+
+    // Banned players
+    match /banned_users/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update, delete: if request.auth != null && isAdmin();
+    }
+
+    // Registration ki details: sirf player khud aur admin dekh sakte hain
+    match /user_details/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create: if request.auth != null
+                    && request.auth.uid == uid
+                    && request.resource.data.keys().hasOnly(['fullName', 'email', 'mobile', 'dob', 'termsAccepted', 'termsAcceptedAt', 'createdAt'])
+                    && request.resource.data.fullName is string
+                    && request.resource.data.fullName.size() >= 2
+                    && request.resource.data.fullName.size() <= 60
+                    && request.resource.data.mobile is string
+                    && request.resource.data.mobile.matches('^[+]?[0-9]{10,15}$')
+                    && request.resource.data.dob is timestamp
+                    && request.resource.data.termsAccepted == true;
+      allow update, delete: if false;
+    }
+
+    // Users: role player ke taur par banta hai, player khud role nahi badal sakta
+    match /users/{uid} {
+      allow read: if request.auth != null &&
+        (request.auth.uid == uid || isAdmin());
+      allow create: if request.auth != null
+                    && request.auth.uid == uid
+                    && request.resource.data.role == 'player'
+                    && !('walletBalance' in request.resource.data);
+      allow update: if isAdmin()
+                    || (request.auth != null
+                        && request.auth.uid == uid
+                        && request.resource.data.get('role', 'player') == resource.data.get('role', 'player'));
+    }
+
+    match /profiles/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update: if request.auth != null
+                            && request.auth.uid == uid
+                            && request.resource.data.keys().hasOnly([
+                              'fullName', 'name', 'username', 'whatsapp',
+                              'inGameName', 'gameId', 'updatedAt', 'games',
+                              'duoTeammate', 'squad'
+                            ])
+                            && (!('fullName' in request.resource.data) || request.resource.data.fullName is string)
+                            && (!('name' in request.resource.data) || request.resource.data.name is string)
+                            && (!('username' in request.resource.data) || request.resource.data.username is string)
+                            && (!('whatsapp' in request.resource.data) || request.resource.data.whatsapp is string)
+                            && (!('inGameName' in request.resource.data) || (
+                              request.resource.data.inGameName is string
+                              && request.resource.data.inGameName.size() >= 2
+                              && request.resource.data.inGameName.size() <= 30
+                            ))
+                            && (!('gameId' in request.resource.data) || request.resource.data.gameId is string)
+                            && (!('games' in request.resource.data) || request.resource.data.games is map)
+                            && (!('duoTeammate' in request.resource.data) || request.resource.data.duoTeammate is map)
+                            && (!('squad' in request.resource.data) || request.resource.data.squad is map);
+      allow delete: if false;
+    }
+
+    match /leaderboards/{uid} {
+      allow read: if request.auth != null;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /teams/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow create, update: if request.auth != null
+                            && request.auth.uid == uid
+                            && request.resource.data.keys().hasOnly(['games', 'updatedAt'])
+                            && request.resource.data.games is map;
+      allow delete: if false;
+    }
+
+    match /player_reports/{reportId} {
+      allow read: if isAdmin();
+      allow create: if request.auth != null
+        && !isBanned()
+        && request.resource.data.keys().hasOnly([
+          'id', 'reporterUid', 'reporterName', 'matchName', 'suspect',
+          'reason', 'details', 'status', 'time', 'createdAt'
+        ])
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.status == 'Open'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.id is string
+        && request.resource.data.id.size() <= 80
+        && request.resource.data.time is string
+        && request.resource.data.time.size() <= 20
+        && request.resource.data.suspect is string
+        && request.resource.data.suspect.size() > 0
+        && request.resource.data.suspect.size() <= 120
+        && request.resource.data.reporterName is string
+        && request.resource.data.reporterName.size() <= 120
+        && request.resource.data.matchName is string
+        && request.resource.data.matchName.size() <= 120
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() <= 120
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 2000;
+      allow update: if isAdmin()
+        && resource.data.status == 'Open'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['Banned / Resolved', 'Dismissed'];
+      allow delete: if false;
+    }
+
+    match /tournaments/{id} {
+      allow read: if request.auth != null;
+      allow create, delete: if isAdmin();
+
+      // Free tournament: seedha join. Paid tournament: sirf coins katne ke saath.
+      allow update: if isAdmin()
+        || (onlyAddsSelf() && resource.data.get('isPaid', false) != true)
+        || (onlyAddsSelf()
+            && resource.data.get('isPaid', false) == true
+            && !exists(joinTxPath(id))
+            && existsAfter(joinTxPath(id)));
+
+      match /private/{docId} {
+        allow read: if request.auth != null && (
+          isAdmin() ||
+          request.auth.uid in get(/databases/$(database)/documents/tournaments/$(id)).data.players
+        );
+        allow write: if isAdmin();
+      }
+
+      match /entries/{uid} {
+        allow read: if request.auth != null;
+        allow create: if request.auth != null
+          && !isBanned()
+          && request.auth.uid == uid
+          && (get(tPath(id)).data.get('isPaid', false) != true
+              || (!exists(joinTxPath(id)) && existsAfter(joinTxPath(id))));
+        allow update: if isAdmin();
+        allow delete: if isAdmin();
+      }
+    }
+  }
+}
