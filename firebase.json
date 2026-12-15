@@ -25,7 +25,7 @@
   "hosting": [
     {
       "target": "ranzowin",
-      "public": "build/web",
+      "public": "public",
       "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
       "headers": [
         {
