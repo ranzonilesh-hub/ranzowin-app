@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import '../app_version.dart';
 
 import 'profile_screen.dart';
 import 'info_page.dart';
@@ -482,7 +483,7 @@ class _PlayerProfileScreenState extends State<PlayerProfileScreen> {
                         'About App',
                         onTap: () => showInfo(
                           'ARENA Tournament',
-                          'Version 1.0.0\nGaming tournament app.',
+                          'Version $kAppVersion (Build $kAppBuildNumber)\nGaming tournament app.',
                         ),
                       ),
                       const Divider(height: 1),

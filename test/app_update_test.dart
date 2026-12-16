@@ -4,6 +4,11 @@ import 'package:arena_app/app_version.dart';
 import 'package:arena_app/services/app_update_service.dart';
 
 void main() {
+  test('app version and build match the next release', () {
+    expect(kAppVersion, '1.0.13');
+    expect(kAppBuildNumber, 14);
+  });
+
   group('AppUpdateConfig', () {
     test('detects optional and forced updates by build number', () {
       final optional = AppUpdateConfig.fromMap({
