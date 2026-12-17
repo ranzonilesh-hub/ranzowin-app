@@ -3,12 +3,23 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../app_navigation.dart';
+import '../screens/tournament_detail_screen.dart';
 import '../screens/tournament_ui.dart';
 
 class NotificationService {
   static StreamSubscription<RemoteMessage>? _openedAppSub;
+  static StreamSubscription<RemoteMessage>? _foregroundMessageSub;
+  static StreamSubscription<String>? _tokenRefreshSub;
+  static StreamSubscription<String>? _tokenUnregisteredSub;
+  static StreamSubscription<User?>? _authUserSub;
+  static String? _registeredUid;
+  static String? _registeredToken;
+  static bool _showingForegroundMessage = false;
 
   // Login ke baad ek baar chalta hai
   static Future<void> init() async {
@@ -18,6 +29,20 @@ class NotificationService {
       // Notification dikhane ki permission maango
       await messaging.requestPermission(alert: true, badge: true, sound: true);
 
+      _openedAppSub ??= FirebaseMessaging.onMessageOpenedApp.listen(
+        _handleMessageAction,
+      );
+      _foregroundMessageSub ??= FirebaseMessaging.onMessage.listen(
+        _showForegroundMessage,
+      );
+      if (!kIsWeb) {
+        _authUserSub ??= FirebaseAuth.instance.authStateChanges().listen((
+          user,
+        ) {
+          unawaited(_syncDeviceRegistration(messaging, user?.uid));
+        });
+      }
+
       // Sabhi players ke liye announcement topic
       await messaging.subscribeToTopic('all');
 
@@ -26,9 +51,6 @@ class NotificationService {
       if (initialMsg != null) {
         await _handleMessageAction(initialMsg);
       }
-      _openedAppSub ??= FirebaseMessaging.onMessageOpenedApp.listen(
-        _handleMessageAction,
-      );
 
       // Jin tournaments mein pehle se joined ho, unke topics bhi jod do
       final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -50,7 +72,118 @@ class NotificationService {
     }
   }
 
+  static Future<void> _syncDeviceRegistration(
+    FirebaseMessaging messaging,
+    String? uid,
+  ) async {
+    if (_registeredUid == uid) return;
+    final oldUid = _registeredUid;
+    final oldToken = _registeredToken;
+    await _tokenRefreshSub?.cancel();
+    await _tokenUnregisteredSub?.cancel();
+    _registeredUid = uid;
+    _registeredToken = null;
+
+    if (oldUid != null && oldToken != null) {
+      await _deleteToken(oldUid, oldToken);
+    }
+    if (uid == null) return;
+    if (oldToken != null) {
+      await _saveToken(uid, oldToken);
+      _registeredToken = oldToken;
+    }
+
+    try {
+      _tokenRefreshSub = messaging.onRegistered.listen((token) {
+        if (FirebaseAuth.instance.currentUser?.uid == uid) {
+          _registeredToken = token;
+          unawaited(_saveToken(uid, token));
+        }
+      });
+      _tokenUnregisteredSub = messaging.onUnregistered.listen((token) {
+        if (FirebaseAuth.instance.currentUser?.uid == uid) {
+          _registeredToken = null;
+          unawaited(_deleteToken(uid, token));
+        }
+      });
+      await messaging.register();
+    } catch (_) {
+      // FCM token registration must not block login.
+    }
+  }
+
+  static Future<void> _saveToken(String uid, String token) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('fcm_tokens')
+          .doc(token)
+          .set({'updatedAt': FieldValue.serverTimestamp()});
+    } catch (error) {
+      debugPrint('FCM token could not be saved: $error');
+    }
+  }
+
+  static Future<void> _deleteToken(String uid, String token) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(uid)
+          .collection('fcm_tokens')
+          .doc(token)
+          .delete();
+    } catch (error) {
+      debugPrint('Unregistered FCM token could not be removed: $error');
+    }
+  }
+
+  static Future<void> _showForegroundMessage(RemoteMessage message) async {
+    if (_showingForegroundMessage) return;
+    final notification = message.notification;
+    final title = (notification?.title ?? message.data['title'] ?? '')
+        .toString()
+        .trim();
+    final body = (notification?.body ?? message.data['body'] ?? '')
+        .toString()
+        .trim();
+    if (title.isEmpty && body.isEmpty) return;
+
+    final context = appNavigatorKey.currentState?.overlay?.context;
+    if (context == null) return;
+    _showingForegroundMessage = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(title.isEmpty ? 'RANZOWIN' : title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _showingForegroundMessage = false;
+    }
+  }
+
   static Future<void> _handleMessageAction(RemoteMessage message) async {
+    if (message.data['type'] == 'tournament_room_details') {
+      final tournamentId = (message.data['tournamentId'] ?? '').toString();
+      if (tournamentId.isNotEmpty) {
+        appNavigatorKey.currentState?.push(
+          MaterialPageRoute<void>(
+            builder: (_) => TournamentDetailScreen(tournamentId: tournamentId),
+          ),
+        );
+      }
+      return;
+    }
+
     final rawUrl = (message.data['url'] ?? message.data['downloadUrl'] ?? '')
         .toString()
         .trim();
@@ -58,10 +191,7 @@ class NotificationService {
       return;
     }
     try {
-      await launchUrl(
-        Uri.parse(rawUrl),
-        mode: LaunchMode.externalApplication,
-      );
+      await launchUrl(Uri.parse(rawUrl), mode: LaunchMode.externalApplication);
     } catch (_) {}
   }
 

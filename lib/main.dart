@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
+import 'app_navigation.dart';
 import 'firebase_options.dart';
 import 'screens/download_screen.dart';
 import 'screens/info_page.dart';
@@ -49,6 +50,7 @@ class MyApp extends StatelessWidget {
         : '/';
 
     return MaterialApp(
+      navigatorKey: appNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'RANZOWIN Tournament',
       initialRoute: routes.containsKey(requestedRoute) ? requestedRoute : '/',

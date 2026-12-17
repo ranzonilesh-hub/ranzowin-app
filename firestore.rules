@@ -396,6 +396,17 @@ service cloud.firestore {
                     || (request.auth != null
                         && request.auth.uid == uid
                         && request.resource.data.get('role', 'player') == resource.data.get('role', 'player'));
+
+      match /fcm_tokens/{token} {
+        allow read, list: if false;
+        allow create, update: if request.auth != null
+          && request.auth.uid == uid
+          && token.size() >= 1
+          && token.size() <= 512
+          && request.resource.data.keys().hasOnly(['updatedAt'])
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if request.auth != null && request.auth.uid == uid;
+      }
     }
 
     match /profiles/{uid} {
@@ -500,6 +511,28 @@ service cloud.firestore {
               || (!exists(joinTxPath(id)) && existsAfter(joinTxPath(id))));
         allow update: if isAdmin();
         allow delete: if isAdmin();
+      }
+
+      match /room_notification_requests/{requestId} {
+        allow read, list: if isAdmin();
+        allow create: if isAdmin()
+          && requestId.matches('^room_[0-9]{13}$')
+          && request.resource.data.keys().hasOnly([
+            'requestedBy', 'scheduledFor', 'status', 'attempts', 'createdAt'
+          ])
+          && request.resource.data.requestedBy == request.auth.uid
+          && request.resource.data.scheduledFor == get(tPath(id)).data.dateTime
+          && request.resource.data.status == 'pending'
+          && request.resource.data.attempts == 1
+          && request.resource.data.createdAt == request.time;
+        allow update: if isAdmin()
+          && resource.data.status == 'failed'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'attempts', 'updatedAt'])
+          && request.resource.data.status == 'pending'
+          && request.resource.data.attempts == resource.data.attempts + 1
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
       }
     }
   }

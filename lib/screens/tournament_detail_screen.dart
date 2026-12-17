@@ -10,6 +10,7 @@ import 'join_helper.dart';
 import 'joined_players_list.dart';
 import 'mode_rules.dart';
 import 'results_section.dart';
+import '../services/room_notification_policy.dart';
 import 'tournament_ui.dart';
 
 class TournamentDetailScreen extends StatefulWidget {
@@ -26,6 +27,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
 
   late Stream<QuerySnapshot> _tournamentStream;
   late Stream<DocumentSnapshot> _roomStream;
+  late Stream<QuerySnapshot<Map<String, dynamic>>> _roomNotificationStream;
+  Timer? _countdownTimer;
   String? _uid;
   StreamSubscription<User?>? _authSub;
   Stream<DocumentSnapshot>? _walletStream;
@@ -33,6 +36,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   bool isAdmin = false;
   bool isSaving = false;
   bool isCancelling = false;
+  bool isSendingRoomNotification = false;
   int tab = 0; // 0 = Rules, 1 = Players, 2 = Result
 
   @override
@@ -69,6 +73,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         .collection('private')
         .doc('room')
         .snapshots();
+    _roomNotificationStream = db
+        .collection('tournaments')
+        .doc(widget.tournamentId)
+        .collection('room_notification_requests')
+        .orderBy('createdAt', descending: true)
+        .limit(1)
+        .snapshots();
   }
 
   void _syncUser(String? uid) {
@@ -81,6 +92,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
   @override
   void dispose() {
     _authSub?.cancel();
+    _countdownTimer?.cancel();
     roomIdController.dispose();
     roomPasswordController.dispose();
     super.dispose();
@@ -94,15 +106,24 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           .collection('users')
           .doc(uid)
           .get();
-      if (mounted) setState(() => isAdmin = doc.data()?['role'] == 'admin');
+      final admin = doc.data()?['role'] == 'admin';
+      if (mounted) {
+        setState(() {
+          isAdmin = admin;
+          if (admin) {
+            _countdownTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+              if (mounted) setState(() {});
+            });
+          }
+        });
+      }
     } catch (_) {}
   }
 
   void showMessage(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> saveRoom() async {
@@ -131,6 +152,92 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       showMessage('Error: $e');
     } finally {
       if (mounted) setState(() => isSaving = false);
+    }
+  }
+
+  Future<void> _sendRoomDetailsNotification(
+    Map<String, dynamic> tournamentData,
+  ) async {
+    if (isSendingRoomNotification) return;
+    final startAt = (tournamentData['dateTime'] as Timestamp?)?.toDate();
+    if (startAt == null ||
+        (tournamentData['status'] ?? 'upcoming').toString() != 'upcoming' ||
+        !isRoomNotificationWindow(startAt, DateTime.now())) {
+      showMessage(
+        'Ye notification match live hone se 7 minute pehle bheji ja sakti hai',
+      );
+      return;
+    }
+
+    final players = List<String>.from(tournamentData['players'] ?? [])
+        .where((uid) => !RegExp(r'_m[1-3]$').hasMatch(uid))
+        .toSet();
+    if (players.isEmpty) {
+      showMessage('Is match mein abhi koi player join nahi hua');
+      return;
+    }
+
+    setState(() => isSendingRoomNotification = true);
+    try {
+      final db = FirebaseFirestore.instance;
+      final room = await db
+          .collection('tournaments')
+          .doc(widget.tournamentId)
+          .collection('private')
+          .doc('room')
+          .get();
+      final roomData = room.data();
+      final roomId = (roomData?['roomId'] ?? '').toString().trim();
+      final roomPassword = (roomData?['roomPassword'] ?? '').toString().trim();
+      if (roomId.isEmpty || roomPassword.isEmpty) {
+        showMessage('Pehle Room ID aur password save karo');
+        return;
+      }
+
+      if (!isRoomNotificationWindow(startAt, DateTime.now())) {
+        showMessage('7 minute notification window khatam ho gayi');
+        return;
+      }
+
+      final requestRef = db
+          .collection('tournaments')
+          .doc(widget.tournamentId)
+          .collection('room_notification_requests')
+          .doc('room_${startAt.millisecondsSinceEpoch}');
+      await db.runTransaction((transaction) async {
+        final request = await transaction.get(requestRef);
+        final oldData = request.data();
+        if (request.exists &&
+            (oldData?['status'] ?? '').toString() != 'failed') {
+          throw StateError('Room notification already requested');
+        }
+
+        if (!request.exists) {
+          transaction.set(requestRef, {
+            'requestedBy': FirebaseAuth.instance.currentUser?.uid ?? '',
+            'scheduledFor': Timestamp.fromDate(startAt),
+            'status': 'pending',
+            'attempts': 1,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          final attempts = (oldData?['attempts'] as num?)?.toInt() ?? 1;
+          transaction.update(requestRef, {
+            'status': 'pending',
+            'attempts': attempts + 1,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
+      showMessage('Joined players ko room details bhejne ki request bhej di');
+    } catch (e) {
+      showMessage(
+        e is StateError
+            ? e.message
+            : 'Room notification bheji nahi ja saki: $e',
+      );
+    } finally {
+      if (mounted) setState(() => isSendingRoomNotification = false);
     }
   }
 
@@ -260,9 +367,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
       });
 
       await batch.commit();
-      showMessage(
-        'Cancelled! $count players ko refund ho gaya.',
-      );
+      showMessage('Cancelled! $count players ko refund ho gaya.');
     } catch (e) {
       showMessage('Error: $e');
     } finally {
@@ -558,6 +663,93 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               child: const Text('SAVE ROOM DETAILS'),
             ),
           ),
+          const SizedBox(height: 12),
+          StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: _roomNotificationStream,
+            builder: (context, snapshot) {
+              final startAt = (data['dateTime'] as Timestamp?)?.toDate();
+              final latest = snapshot.data?.docs.isNotEmpty == true
+                  ? snapshot.data!.docs.first.data()
+                  : null;
+              final latestStart = (latest?['scheduledFor'] as Timestamp?)
+                  ?.toDate();
+              final requestMatchesMatch =
+                  startAt != null &&
+                  latestStart?.isAtSameMomentAs(startAt) == true;
+              final requestStatus = requestMatchesMatch
+                  ? (latest?['status'] ?? '').toString()
+                  : '';
+              final canRetry = requestStatus == 'failed';
+              final alreadySent = requestStatus == 'sent';
+              final isPending =
+                  requestStatus == 'pending' || requestStatus == 'sending';
+              final inWindow =
+                  startAt != null &&
+                  (data['status'] ?? 'upcoming').toString() == 'upcoming' &&
+                  isRoomNotificationWindow(startAt, DateTime.now());
+              final players = List<String>.from(data['players'] ?? [])
+                  .where((uid) => !RegExp(r'_m[1-3]$').hasMatch(uid))
+                  .toList();
+              final enabled =
+                  !snapshot.hasError &&
+                  inWindow &&
+                  players.isNotEmpty &&
+                  !alreadySent &&
+                  !isPending &&
+                  !isSendingRoomNotification;
+              final startLabel = startAt == null
+                  ? 'Match start time set nahi hai'
+                  : formatMatchCountdown(startAt, DateTime.now());
+              final statusMessage = alreadySent
+                  ? 'Room details ${latest?['sentPlayerCount'] ?? 0} joined players ko bhej di gayi'
+                  : isPending
+                  ? 'Room details bheji ja rahi hain...'
+                  : requestStatus == 'failed'
+                  ? 'Pichhli koshish fail hui: ${latest?['error'] ?? 'unknown error'}'
+                  : 'Button sirf match live hone se 7 minute pehle unlock hoga';
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    startLabel,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    snapshot.hasError
+                        ? 'Notification status load nahi hua: ${snapshot.error}'
+                        : statusMessage,
+                    style: const TextStyle(fontSize: 12, color: TUI.sub),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: TUI.green,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: enabled
+                          ? () => _sendRoomDetailsNotification(data)
+                          : null,
+                      icon: const Icon(Icons.notifications_active),
+                      label: Text(
+                        isSendingRoomNotification
+                            ? 'SENDING...'
+                            : canRetry
+                            ? 'RETRY ROOM DETAILS NOTIFICATION'
+                            : alreadySent
+                            ? 'ROOM DETAILS SENT'
+                            : 'SEND ROOM DETAILS TO JOINED PLAYERS',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
           if (canCancel) ...[
             const SizedBox(height: 10),
             SizedBox(
@@ -601,7 +793,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Wallet', style: TextStyle(color: TUI.sub, fontSize: 11)),
+            const Text(
+              'Wallet',
+              style: TextStyle(color: TUI.sub, fontSize: 11),
+            ),
             const SizedBox(height: 2),
             StreamBuilder<DocumentSnapshot>(
               stream: _walletStream,
@@ -1027,10 +1222,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     tabsHeader(tabNames, active),
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: tabBody,
-                    ),
+                    Padding(padding: const EdgeInsets.all(16), child: tabBody),
                   ],
                 ),
               ),
