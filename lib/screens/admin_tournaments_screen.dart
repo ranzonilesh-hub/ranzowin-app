@@ -12,7 +12,7 @@ class AdminTournamentsScreen extends StatefulWidget {
 }
 
 class _AdminTournamentsScreenState extends State<AdminTournamentsScreen> {
-  static const _pageSize = 100;
+  static const _pageSize = 50;
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _tournamentsStream;
   final List<QueryDocumentSnapshot<Map<String, dynamic>>> _olderTournaments =
       [];

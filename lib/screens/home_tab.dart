@@ -76,14 +76,15 @@ class _HomeTabState extends State<HomeTab> {
     if (kIsWeb) {
       _loadWebTournaments();
       _webRefreshTimer = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 20),
         (_) => _loadWebTournaments(),
       );
     }
     _syncUser(FirebaseAuth.instance.currentUser);
     _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (!mounted) return;
-      if (user?.uid == _uid && (user?.email ?? '') == _emailName) return;
+      final nextEmailName = (user?.email ?? 'Player').split('@').first;
+      if (user?.uid == _uid && nextEmailName == _emailName) return;
       setState(() => _syncUser(user));
     });
   }

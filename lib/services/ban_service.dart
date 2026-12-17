@@ -103,39 +103,48 @@ class BanService {
     debugPrint('BAN check started for current user');
 
     if (kIsWeb) {
-      try {
-        final banned = await FirestoreRestService()
-            .getDocument('banned_users/${user.uid}')
-            .timeout(const Duration(seconds: 10));
-        if (banned != null) return true;
-      } catch (e) {
-        debugPrint('BAN banned_users -> ERROR: $e');
-      }
-      if (await exists('email', user.email ?? '')) return true;
-      final dev = await DeviceService.getDeviceId();
-      if (dev != null && await exists('device', dev)) return true;
-      return false;
+      final checks = await Future.wait<bool>([
+        _isUidBanned(user.uid, useRest: true),
+        exists('email', user.email ?? ''),
+        _isDeviceBanned(),
+      ]);
+      return checks.any((banned) => banned);
     }
 
+    final checks = await Future.wait<bool>([
+      _isUidBanned(user.uid),
+      exists('email', user.email ?? ''),
+      _isDeviceBanned(),
+    ]);
+    final banned = checks.any((value) => value);
+    if (!banned) debugPrint('BAN result: not banned');
+    return banned;
+  }
+
+  static Future<bool> _isUidBanned(String uid, {bool useRest = false}) async {
     try {
-      final b = await FirebaseFirestore.instance
+      if (useRest) {
+        final doc = await FirestoreRestService()
+            .getDocument('banned_users/$uid')
+            .timeout(const Duration(seconds: 10));
+        return doc != null;
+      }
+      final doc = await FirebaseFirestore.instance
           .collection('banned_users')
-          .doc(user.uid)
+          .doc(uid)
           .get();
-      debugPrint('BAN banned_users/${user.uid} -> exists=${b.exists}');
-      if (b.exists) return true;
+      debugPrint('BAN banned_users/$uid -> exists=${doc.exists}');
+      return doc.exists;
     } catch (e) {
       debugPrint('BAN banned_users -> ERROR: $e');
+      return false;
     }
+  }
 
-    if (await exists('email', user.email ?? '')) return true;
-
-    final dev = await DeviceService.getDeviceId();
-    debugPrint('BAN device identifier available: ${dev != null}');
-    if (dev != null && await exists('device', dev)) return true;
-
-    debugPrint('BAN result: not banned');
-    return false;
+  static Future<bool> _isDeviceBanned() async {
+    final deviceId = await DeviceService.getDeviceId();
+    debugPrint('BAN device identifier available: ${deviceId != null}');
+    return deviceId != null && await exists('device', deviceId);
   }
 }
 

@@ -67,7 +67,7 @@ class _GameModesScreenState extends State<GameModesScreen> {
     if (kIsWeb) {
       _loadWebTournaments();
       _webRefreshTimer = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 20),
         (_) => _loadWebTournaments(),
       );
     }

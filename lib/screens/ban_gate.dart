@@ -27,12 +27,14 @@ class _BanGateState extends State<BanGate> {
 
   Future<void> check() async {
     try {
-      await DeviceService.register().timeout(
-        const Duration(seconds: 3),
-      );
-      final b = await BanService.isCurrentUserBanned().timeout(
+      final registerFuture = DeviceService.register()
+          .timeout(const Duration(seconds: 3))
+          .catchError((_) {});
+      final banFuture = BanService.isCurrentUserBanned().timeout(
         Duration(seconds: kIsWeb ? 8 : 12),
       );
+      await registerFuture;
+      final b = await banFuture;
       if (mounted) setState(() => banned = b);
     } catch (_) {
       if (mounted) setState(() => banned = false);

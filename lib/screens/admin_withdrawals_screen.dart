@@ -31,7 +31,7 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
     if (kIsWeb) {
       _loadWebWithdrawals();
       _webRefreshTimer = Timer.periodic(
-        const Duration(seconds: 10),
+        const Duration(seconds: 20),
         (_) => _loadWebWithdrawals(),
       );
       return;

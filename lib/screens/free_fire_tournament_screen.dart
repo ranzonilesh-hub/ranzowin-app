@@ -39,7 +39,7 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
     if (kIsWeb) {
       _loadWebCounts();
       _webRefreshTimer = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 20),
         (_) => _loadWebCounts(),
       );
     }

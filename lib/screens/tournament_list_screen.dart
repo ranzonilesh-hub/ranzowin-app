@@ -28,7 +28,7 @@ class TournamentListScreen extends StatefulWidget {
 }
 
 class _TournamentListScreenState extends State<TournamentListScreen> {
-  static const _pageSize = 100;
+  static const _pageSize = 50;
 
   int tab = 1; // 0 = Live, 1 = Upcoming, 2 = Result
   late final Future<List<String>> assetsFuture;
@@ -55,7 +55,7 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
           .snapshots();
       _loadWebTournaments();
       _webRefreshTimer = Timer.periodic(
-        const Duration(seconds: 5),
+        const Duration(seconds: 20),
         (_) => _loadWebTournaments(),
       );
     } else {
