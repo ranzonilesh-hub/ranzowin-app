@@ -25,8 +25,11 @@
   "hosting": [
     {
       "target": "ranzowin",
-      "public": "public",
+      "public": "build/web",
       "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {"source": "**", "destination": "/index.html"}
+      ],
       "headers": [
         {
           "source": "/download.html",
@@ -37,7 +40,7 @@
         {
           "source": "**",
           "headers": [
-            {"key":"Content-Security-Policy","value":"default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https://api.qrserver.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://www.gstatic.com https://*.googleapis.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.web.app"},
+            {"key":"Content-Security-Policy","value":"default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; frame-src 'self' https://*.firebaseapp.com https://*.google.com; worker-src 'self' blob:; img-src 'self' data: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.web.app"},
             {"key":"X-Content-Type-Options","value":"nosniff"},
             {"key":"Referrer-Policy","value":"strict-origin-when-cross-origin"},
             {"key":"Permissions-Policy","value":"camera=(), microphone=(), geolocation=(), payment=(self)"}
@@ -47,13 +50,16 @@
     },
     {
       "target": "arena-tournament-b31e3",
-      "public": "public",
+      "public": "build/web",
       "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {"source": "**", "destination": "/index.html"}
+      ],
       "headers": [
         {
           "source": "**",
           "headers": [
-            {"key":"Content-Security-Policy","value":"default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; img-src 'self' data: https://api.qrserver.com https://*.googleusercontent.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://www.gstatic.com https://*.googleapis.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; font-src 'self' data: https://cdnjs.cloudflare.com https://fonts.gstatic.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.web.app"},
+            {"key":"Content-Security-Policy","value":"default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; frame-src 'self' https://*.firebaseapp.com https://*.google.com; worker-src 'self' blob:; img-src 'self' data: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.web.app"},
             {"key":"X-Content-Type-Options","value":"nosniff"},
             {"key":"Referrer-Policy","value":"strict-origin-when-cross-origin"},
             {"key":"Permissions-Policy","value":"camera=(), microphone=(), geolocation=(), payment=(self)"}

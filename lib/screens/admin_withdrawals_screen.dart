@@ -162,20 +162,18 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
       showMsg('Redeem Code likhna zaroori hai!');
       return;
     }
-    final rest = FirestoreRestService();
-    await rest.commitWrites([
-      rest.writeDocument(
-        'withdraw_requests/${row['id']}',
-        {
-          'status': 'approved',
-          'redeemCode':
-              method == 'redeem' ? codeCtrl.text.trim() : '',
-        },
-        serverTimestampFields: const ['approvedAt'],
-      ),
-    ]).timeout(const Duration(seconds: 15));
-    await _loadWebWithdrawals();
-    showMsg('Request approve ho gayi');
+    try {
+      await FirestoreRestService()
+          .approveWithdrawalRequest(
+            row['id'].toString(),
+            redeemCode: method == 'redeem' ? codeCtrl.text.trim() : '',
+          )
+          .timeout(const Duration(seconds: 15));
+      await _loadWebWithdrawals();
+      showMsg('Request approve ho gayi');
+    } catch (error) {
+      showMsg('Error: $error');
+    }
   }
 
   Future<void> rejectWebRequest(
@@ -185,9 +183,7 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
     final data = FirestoreRestService().decodeFields(
       Map<String, dynamic>.from(row['fields'] as Map),
     );
-    final uid = (data['uid'] ?? '').toString();
     final amount = ((data['amount'] ?? 0) as num).toInt();
-    final winUsed = ((data['winningsUsed'] ?? 0) as num).toInt();
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -213,34 +209,15 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
     );
     if (confirm != true) return;
 
-    final rest = FirestoreRestService();
-    final wallet = await rest
-        .getDocument('wallets/$uid')
-        .timeout(const Duration(seconds: 12));
-    final walletFields = wallet == null
-        ? <String, dynamic>{}
-        : rest.decodeFields(
-            Map<String, dynamic>.from(wallet['fields'] as Map),
-          );
-    final balance = ((walletFields['balance'] ?? 0) as num).toInt();
-    final winnings = ((walletFields['winnings'] ?? 0) as num).toInt();
-    await rest.commitWrites([
-      rest.writeDocument(
-        'withdraw_requests/${row['id']}',
-        {'status': 'rejected'},
-        serverTimestampFields: const ['rejectedAt'],
-      ),
-      rest.writeDocument(
-        'wallets/$uid',
-        {
-          'balance': balance + amount,
-          'winnings': winnings + winUsed,
-        },
-        serverTimestampFields: const ['updatedAt'],
-      ),
-    ]).timeout(const Duration(seconds: 15));
-    await _loadWebWithdrawals();
-    showMsg('Reject ho gayi, coins wapas ho gaye');
+    try {
+      await FirestoreRestService()
+          .rejectWithdrawalRequest(row['id'].toString())
+          .timeout(const Duration(seconds: 15));
+      await _loadWebWithdrawals();
+      showMsg('Reject ho gayi, coins wapas ho gaye');
+    } catch (error) {
+      showMsg('Error: $error');
+    }
   }
 
   Future<void> approveRequest(
@@ -399,282 +376,285 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
       ),
       body: kIsWeb
           ? (_webLoading && _webWithdrawals.isEmpty
-              ? const Center(child: CircularProgressIndicator())
-              : RefreshIndicator(
-                  onRefresh: _loadWebWithdrawals,
-                  child: _webWithdrawals.isEmpty
-                      ? ListView(
-                          children: const [
-                            SizedBox(height: 180),
-                            Center(
-                              child: Text('Koi withdrawal request nahi hai'),
-                            ),
-                          ],
-                        )
-                      : ListView.builder(
-                          padding: const EdgeInsets.all(16),
-                          itemCount: _webWithdrawals.length,
-                          itemBuilder: (context, index) {
-                            final row = _webWithdrawals[index];
-                            final rest = FirestoreRestService();
-                            final d = rest.decodeFields(
-                              Map<String, dynamic>.from(
-                                row['fields'] as Map,
+                ? const Center(child: CircularProgressIndicator())
+                : RefreshIndicator(
+                    onRefresh: _loadWebWithdrawals,
+                    child: _webWithdrawals.isEmpty
+                        ? ListView(
+                            children: const [
+                              SizedBox(height: 180),
+                              Center(
+                                child: Text('Koi withdrawal request nahi hai'),
                               ),
-                            );
-                            final amount =
-                                ((d['amount'] ?? 0) as num).toInt();
-                            final method =
-                                (d['method'] ?? 'upi').toString();
-                            final upiId =
-                                (d['upiId'] ?? '').toString();
-                            final status =
-                                (d['status'] ?? 'pending').toString();
-                            final email =
-                                (d['email'] ?? '').toString();
-                            final redeemCode =
-                                (d['redeemCode'] ?? '').toString();
-                            return Card(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              child: Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '₹$amount • ${method == 'redeem' ? 'Play Code' : 'UPI'}',
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    Text(
-                                      'Player: $email',
-                                      style: const TextStyle(
-                                        color: Colors.grey,
-                                      ),
-                                    ),
-                                    if (method == 'upi')
+                            ],
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.all(16),
+                            itemCount: _webWithdrawals.length,
+                            itemBuilder: (context, index) {
+                              final row = _webWithdrawals[index];
+                              final rest = FirestoreRestService();
+                              final d = rest.decodeFields(
+                                Map<String, dynamic>.from(row['fields'] as Map),
+                              );
+                              final amount = ((d['amount'] ?? 0) as num)
+                                  .toInt();
+                              final method = (d['method'] ?? 'upi').toString();
+                              final upiId = (d['upiId'] ?? '').toString();
+                              final status = (d['status'] ?? 'pending')
+                                  .toString();
+                              final email = (d['email'] ?? '').toString();
+                              final redeemCode = (d['redeemCode'] ?? '')
+                                  .toString();
+                              return Card(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(14),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
                                       Text(
-                                        'UPI ID: $upiId',
+                                        '₹$amount • ${method == 'redeem' ? 'Play Code' : 'UPI'}',
                                         style: const TextStyle(
+                                          fontSize: 18,
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
-                                    if (status == 'approved' &&
-                                        redeemCode.isNotEmpty)
                                       Text(
-                                        'Sent Code: $redeemCode',
+                                        'Player: $email',
                                         style: const TextStyle(
-                                          color: Colors.green,
+                                          color: Colors.grey,
                                         ),
                                       ),
-                                    if (status == 'pending') ...[
-                                      const SizedBox(height: 10),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: OutlinedButton(
-                                              onPressed: () =>
-                                                  rejectWebRequest(
-                                                context,
-                                                row,
-                                              ),
-                                              style:
-                                                  OutlinedButton.styleFrom(
-                                                foregroundColor: Colors.red,
-                                              ),
-                                              child: const Text(
-                                                'Reject & Refund',
+                                      if (method == 'upi')
+                                        Text(
+                                          'UPI ID: $upiId',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      if (status == 'approved' &&
+                                          redeemCode.isNotEmpty)
+                                        Text(
+                                          'Sent Code: $redeemCode',
+                                          style: const TextStyle(
+                                            color: Colors.green,
+                                          ),
+                                        ),
+                                      if (status == 'pending') ...[
+                                        const SizedBox(height: 10),
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: OutlinedButton(
+                                                onPressed: () =>
+                                                    rejectWebRequest(
+                                                      context,
+                                                      row,
+                                                    ),
+                                                style: OutlinedButton.styleFrom(
+                                                  foregroundColor: Colors.red,
+                                                ),
+                                                child: const Text(
+                                                  'Reject & Refund',
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: ElevatedButton(
-                                              onPressed: () =>
-                                                  approveWebRequest(
-                                                context,
-                                                row,
-                                              ),
-                                              style:
-                                                  ElevatedButton.styleFrom(
-                                                backgroundColor: Colors.green,
-                                                foregroundColor: Colors.white,
-                                              ),
-                                              child: Text(
-                                                method == 'redeem'
-                                                    ? 'Send Code'
-                                                    : 'Mark Paid',
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: ElevatedButton(
+                                                onPressed: () =>
+                                                    approveWebRequest(
+                                                      context,
+                                                      row,
+                                                    ),
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor: Colors.green,
+                                                  foregroundColor: Colors.white,
+                                                ),
+                                                child: Text(
+                                                  method == 'redeem'
+                                                      ? 'Send Code'
+                                                      : 'Mark Paid',
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
+                                          ],
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            );
-                          },
-                        ),
-                ))
+                              );
+                            },
+                          ),
+                  ))
           : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: _withdrawalsStream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(child: Text('Error: ${snapshot.error}'));
-          }
-          if (!snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final firstPage = snapshot.data!.docs;
-          final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-          for (final doc in firstPage) {
-            byId[doc.id] = doc;
-          }
-          for (final doc in _olderWithdrawals) {
-            byId.putIfAbsent(doc.id, () => doc);
-          }
-          final docs = byId.values.toList();
-          if (docs.isEmpty) {
-            return const Center(child: Text('Koi withdrawal request nahi hai'));
-          }
-          final cursor = _olderWithdrawals.isNotEmpty
-              ? _olderWithdrawals.last
-              : (firstPage.isNotEmpty ? firstPage.last : null);
-          final canLoadMore = cursor != null &&
-              (_olderWithdrawals.isEmpty
-                  ? firstPage.length == _pageSize
-                  : _hasMore);
+              stream: _withdrawalsStream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(child: Text('Error: ${snapshot.error}'));
+                }
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final firstPage = snapshot.data!.docs;
+                final byId =
+                    <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+                for (final doc in firstPage) {
+                  byId[doc.id] = doc;
+                }
+                for (final doc in _olderWithdrawals) {
+                  byId.putIfAbsent(doc.id, () => doc);
+                }
+                final docs = byId.values.toList();
+                if (docs.isEmpty) {
+                  return const Center(
+                    child: Text('Koi withdrawal request nahi hai'),
+                  );
+                }
+                final cursor = _olderWithdrawals.isNotEmpty
+                    ? _olderWithdrawals.last
+                    : (firstPage.isNotEmpty ? firstPage.last : null);
+                final canLoadMore =
+                    cursor != null &&
+                    (_olderWithdrawals.isEmpty
+                        ? firstPage.length == _pageSize
+                        : _hasMore);
 
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: docs.length + (canLoadMore ? 1 : 0),
-            itemBuilder: (context, index) {
-              if (canLoadMore && index == docs.length) {
-                return Center(
-                  child: TextButton(
-                    onPressed: _loadingMore ? null : () => _loadMore(cursor),
-                    child: Text(
-                      _loadingMore
-                          ? 'Loading withdrawals...'
-                          : 'Load more withdrawals',
-                    ),
-                  ),
+                return ListView.builder(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: docs.length + (canLoadMore ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (canLoadMore && index == docs.length) {
+                      return Center(
+                        child: TextButton(
+                          onPressed: _loadingMore
+                              ? null
+                              : () => _loadMore(cursor),
+                          child: Text(
+                            _loadingMore
+                                ? 'Loading withdrawals...'
+                                : 'Load more withdrawals',
+                          ),
+                        ),
+                      );
+                    }
+                    final doc = docs[index];
+                    final d = doc.data();
+                    final amount = ((d['amount'] ?? 0) as num).toInt();
+                    final method = (d['method'] ?? 'upi').toString();
+                    final upiId = (d['upiId'] ?? '').toString();
+                    final status = (d['status'] ?? 'pending').toString();
+                    final email = (d['email'] ?? '').toString();
+                    final redeemCode = (d['redeemCode'] ?? '').toString();
+
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  '\u20B9$amount  \u2022  ${method == 'redeem' ? 'Play Code' : 'UPI'}',
+                                  style: const TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                Chip(
+                                  label: Text(
+                                    status.toUpperCase(),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                  backgroundColor: status == 'approved'
+                                      ? Colors.green
+                                      : status == 'rejected'
+                                      ? Colors.red
+                                      : Colors.orange.shade800,
+                                ),
+                              ],
+                            ),
+                            Text(
+                              'Player: $email',
+                              style: const TextStyle(color: Colors.grey),
+                            ),
+                            if (method == 'upi')
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'UPI ID: $upiId',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.copy, size: 18),
+                                    onPressed: () {
+                                      Clipboard.setData(
+                                        ClipboardData(text: upiId),
+                                      );
+                                      showMsg('UPI ID Copy ho gayi');
+                                    },
+                                  ),
+                                ],
+                              ),
+                            if (status == 'approved' && redeemCode.isNotEmpty)
+                              Text(
+                                'Sent Code: $redeemCode',
+                                style: const TextStyle(color: Colors.green),
+                              ),
+                            if (status == 'pending') ...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.red,
+                                      ),
+                                      onPressed: () =>
+                                          rejectAndRefund(context, doc),
+                                      child: const Text('Reject & Refund'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: ElevatedButton(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: Colors.green,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      onPressed: () =>
+                                          approveRequest(context, doc),
+                                      child: Text(
+                                        method == 'redeem'
+                                            ? 'Send Code'
+                                            : 'Mark Paid',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 );
-              }
-              final doc = docs[index];
-              final d = doc.data();
-              final amount = ((d['amount'] ?? 0) as num).toInt();
-              final method = (d['method'] ?? 'upi').toString();
-              final upiId = (d['upiId'] ?? '').toString();
-              final status = (d['status'] ?? 'pending').toString();
-              final email = (d['email'] ?? '').toString();
-              final redeemCode = (d['redeemCode'] ?? '').toString();
-
-              return Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            '\u20B9$amount  \u2022  ${method == 'redeem' ? 'Play Code' : 'UPI'}',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Chip(
-                            label: Text(
-                              status.toUpperCase(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                              ),
-                            ),
-                            backgroundColor: status == 'approved'
-                                ? Colors.green
-                                : status == 'rejected'
-                                ? Colors.red
-                                : Colors.orange.shade800,
-                          ),
-                        ],
-                      ),
-                      Text(
-                        'Player: $email',
-                        style: const TextStyle(color: Colors.grey),
-                      ),
-                      if (method == 'upi')
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'UPI ID: $upiId',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.copy, size: 18),
-                              onPressed: () {
-                                Clipboard.setData(ClipboardData(text: upiId));
-                                showMsg('UPI ID Copy ho gayi');
-                              },
-                            ),
-                          ],
-                        ),
-                      if (status == 'approved' && redeemCode.isNotEmpty)
-                        Text(
-                          'Sent Code: $redeemCode',
-                          style: const TextStyle(color: Colors.green),
-                        ),
-                      if (status == 'pending') ...[
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Colors.red,
-                                ),
-                                onPressed: () => rejectAndRefund(context, doc),
-                                child: const Text('Reject & Refund'),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.green,
-                                  foregroundColor: Colors.white,
-                                ),
-                                onPressed: () => approveRequest(context, doc),
-                                child: Text(
-                                  method == 'redeem'
-                                      ? 'Send Code'
-                                      : 'Mark Paid',
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
-      ),
+              },
+            ),
     );
   }
 }

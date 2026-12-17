@@ -89,7 +89,8 @@ service cloud.firestore {
       let fee = before.entryFee;
       let totalFee = fee * expectedTeamSize(before);
       return request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['balance', 'winnings', 'updatedAt', 'lastJoin', 'lastWithdraw'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['balance', 'updatedAt', 'lastJoin'])
         && request.resource.data.get('winnings', 0) == resource.data.get('winnings', 0)
         && tid is string
         && before.get('isPaid', false) == true
@@ -113,7 +114,8 @@ service cloud.firestore {
       let oldWin = resource.data.get('winnings', 0);
       return request.auth.uid == uid
         && !isBanned()
-        && request.resource.data.keys().hasOnly(['balance', 'winnings', 'updatedAt', 'lastJoin', 'lastWithdraw'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['balance', 'winnings', 'updatedAt', 'lastWithdraw'])
         && wid is string
         && !exists(wPath)
         && existsAfter(wPath)

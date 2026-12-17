@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+
+import '../services/firestore_rest_service.dart';
 
 class AdminCoinGrantScreen extends StatefulWidget {
   const AdminCoinGrantScreen({super.key});
@@ -45,30 +48,86 @@ class _AdminCoinGrantScreenState extends State<AdminCoinGrantScreen> {
 
     try {
       final db = FirebaseFirestore.instance;
-      final emailQuery = await db
-          .collection('user_details')
-          .where('email', isEqualTo: email)
-          .limit(1)
-          .get();
-      if (emailQuery.docs.isEmpty) {
+      final rawEmail = emailController.text.trim();
+      final emails = <String>{email, rawEmail};
+      final candidateNames = <String, String>{};
+
+      if (kIsWeb) {
+        final rest = FirestoreRestService();
+        for (final collection in ['user_details', 'users', 'profiles']) {
+          for (final candidateEmail in emails) {
+            final matches = await rest.listCollection(
+              collection,
+              fieldEquals: {'email': candidateEmail},
+              limit: 10,
+            );
+            for (final match in matches) {
+              final fields = rest.decodeFields(
+                Map<String, dynamic>.from(match['fields'] as Map),
+              );
+              candidateNames.putIfAbsent(
+                match['id'].toString(),
+                () => (fields['fullName'] ?? '').toString(),
+              );
+            }
+          }
+        }
+      } else {
+        for (final collection in ['user_details', 'users', 'profiles']) {
+          for (final candidateEmail in emails) {
+            final matches = await db
+                .collection(collection)
+                .where('email', isEqualTo: candidateEmail)
+                .limit(10)
+                .get();
+            for (final match in matches.docs) {
+              candidateNames.putIfAbsent(
+                match.id,
+                () => (match.data()['fullName'] ?? '').toString(),
+              );
+            }
+          }
+        }
+      }
+
+      if (candidateNames.isEmpty) {
         showMessage('Email se koi player account nahi mila');
         return;
       }
 
-      final uid = emailQuery.docs.first.id;
-      final profile = await db.collection('profiles').doc(uid).get();
-      final profileData = profile.data();
-      if (!profile.exists ||
-          profileData == null ||
-          profileData['gameId']?.toString().trim() != gameId) {
+      String? matchedUid;
+      String matchedName = '';
+      for (final candidate in candidateNames.entries) {
+        final Map<String, dynamic>? profileData;
+        if (kIsWeb) {
+          final rest = FirestoreRestService();
+          final profile = await rest.getDocument('profiles/${candidate.key}');
+          profileData = profile == null
+              ? null
+              : rest.decodeFields(
+                  Map<String, dynamic>.from(profile['fields'] as Map),
+                );
+        } else {
+          final profile = await db
+              .collection('profiles')
+              .doc(candidate.key)
+              .get();
+          profileData = profile.data();
+        }
+        if (profileData != null && _profileHasGameId(profileData, gameId)) {
+          matchedUid = candidate.key;
+          matchedName = candidate.value;
+          break;
+        }
+      }
+      if (matchedUid == null) {
         showMessage('Email aur Game UID ek hi player ke nahi hain');
         return;
       }
 
-      final details = emailQuery.docs.first.data();
       setState(() {
-        foundUid = uid;
-        foundName = (details['fullName'] ?? '').toString();
+        foundUid = matchedUid;
+        foundName = matchedName;
       });
       showMessage(
         'Player mil gaya: ${foundName?.isNotEmpty == true ? foundName : email}',
@@ -78,6 +137,20 @@ class _AdminCoinGrantScreenState extends State<AdminCoinGrantScreen> {
     } finally {
       if (mounted) setState(() => isLoading = false);
     }
+  }
+
+  bool _profileHasGameId(Map<String, dynamic> profile, String gameId) {
+    if (profile['gameId']?.toString().trim() == gameId ||
+        profile['ffUid']?.toString().trim() == gameId ||
+        profile['bgmiId']?.toString().trim() == gameId) {
+      return true;
+    }
+
+    final games = profile['games'];
+    if (games is! Map) return false;
+    return games.values.any(
+      (game) => game is Map && game['gameId']?.toString().trim() == gameId,
+    );
   }
 
   Future<void> grantCoins() async {
@@ -100,44 +173,54 @@ class _AdminCoinGrantScreenState extends State<AdminCoinGrantScreen> {
     }
     if (reference.isNotEmpty &&
         (!RegExp(r'^[A-Za-z0-9_-]{4,40}$').hasMatch(reference))) {
-      showMessage('UTR/reference 4 se 40 letters, digits, - ya _ ka hona chahiye');
+      showMessage(
+        'UTR/reference 4 se 40 letters, digits, - ya _ ka hona chahiye',
+      );
       return;
     }
 
     setState(() => isLoading = true);
     try {
       final db = FirebaseFirestore.instance;
-      final grantId =
-          reference.isNotEmpty ? 'manual_$reference' : 'manual_${const Uuid().v4()}';
-      await db.runTransaction((tx) async {
-        final grantRef =
-            db.collection('wallet_transactions').doc(grantId);
-        final existing = await tx.get(grantRef);
-        if (existing.exists) {
-          throw Exception('Ye UTR/reference pehle use ho chuka hai');
-        }
+      final grantId = reference.isNotEmpty
+          ? 'manual_$reference'
+          : 'manual_${const Uuid().v4()}';
+      if (kIsWeb) {
+        await FirestoreRestService().grantManualCoins(
+          uid: uid,
+          balance: balance,
+          winnings: winnings,
+          grantId: grantId,
+          reference: reference.isNotEmpty ? reference : grantId,
+        );
+      } else {
+        await db.runTransaction((tx) async {
+          final grantRef = db.collection('wallet_transactions').doc(grantId);
+          final existing = await tx.get(grantRef);
+          if (existing.exists) {
+            throw Exception('Ye UTR/reference pehle use ho chuka hai');
+          }
 
-        tx.set(db.collection('wallets').doc(uid), {
-          'balance': FieldValue.increment(balance),
-          'winnings': FieldValue.increment(winnings),
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
+          tx.set(db.collection('wallets').doc(uid), {
+            'balance': FieldValue.increment(balance),
+            'winnings': FieldValue.increment(winnings),
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
 
-        tx.set(grantRef, {
-          'uid': uid,
-          'type': 'manual_grant',
-          'amount': balance + winnings,
-          'balanceAdded': balance,
-          'winningsAdded': winnings,
-          'reference': reference.isNotEmpty ? reference : grantId,
-          'grantedBy': 'admin',
-          'createdAt': FieldValue.serverTimestamp(),
+          tx.set(grantRef, {
+            'uid': uid,
+            'type': 'manual_grant',
+            'amount': balance + winnings,
+            'balanceAdded': balance,
+            'winningsAdded': winnings,
+            'reference': reference.isNotEmpty ? reference : grantId,
+            'grantedBy': 'admin',
+            'createdAt': FieldValue.serverTimestamp(),
+          });
         });
-      });
+      }
 
-      showMessage(
-        '${balance + winnings} coins grant ho gaye',
-      );
+      showMessage('${balance + winnings} coins grant ho gaye');
       balanceController.clear();
       winningsController.clear();
       referenceController.clear();
