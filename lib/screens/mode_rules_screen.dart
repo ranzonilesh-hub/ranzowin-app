@@ -1,10 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'game_modes.dart';
 import 'mode_rules.dart';
 import 'tournament_list_screen.dart';
 
-class ModeRulesScreen extends StatelessWidget {
+class ModeRulesScreen extends StatefulWidget {
   final String game;
   final ModeInfo mode;
 
@@ -14,16 +16,44 @@ class ModeRulesScreen extends StatelessWidget {
   static const Color dark = Color(0xFF101010);
   static const Color card = Color(0xFF1A1A1A);
 
+  @override
+  State<ModeRulesScreen> createState() => _ModeRulesScreenState();
+}
+
+class _ModeRulesScreenState extends State<ModeRulesScreen> {
+  late Future<List<RuleSection>> rulesFuture;
+  Timer? rulesRefreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    rulesFuture = ModeRules.loadForMode(widget.game, widget.mode.label);
+    rulesRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!mounted) return;
+      setState(() {
+        rulesFuture = ModeRules.loadForMode(widget.game, widget.mode.label);
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    rulesRefreshTimer?.cancel();
+    super.dispose();
+  }
+
   void openTournaments(BuildContext context) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => TournamentListScreen(game: game, mode: mode.label),
+        builder: (_) =>
+            TournamentListScreen(game: widget.game, mode: widget.mode.label),
       ),
     );
   }
 
   Widget header() {
+    final mode = widget.mode;
     final icon = Icon(mode.icon, color: Colors.white70, size: 38);
 
     return Container(
@@ -59,7 +89,7 @@ class ModeRulesScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  game.toUpperCase(),
+                  widget.game.toUpperCase(),
                   style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 12,
@@ -95,9 +125,9 @@ class ModeRulesScreen extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: card,
+        color: ModeRulesScreen.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: red.withValues(alpha: 0.35)),
+        border: Border.all(color: ModeRulesScreen.red.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,7 +135,7 @@ class ModeRulesScreen extends StatelessWidget {
           Text(
             s.title,
             style: const TextStyle(
-              color: red,
+              color: ModeRulesScreen.red,
               fontSize: 16,
               fontWeight: FontWeight.w900,
             ),
@@ -119,7 +149,11 @@ class ModeRulesScreen extends StatelessWidget {
                 children: [
                   const Padding(
                     padding: EdgeInsets.only(top: 2),
-                    child: Icon(Icons.check_circle, color: red, size: 16),
+                    child: Icon(
+                      Icons.check_circle,
+                      color: ModeRulesScreen.red,
+                      size: 16,
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -142,15 +176,13 @@ class ModeRulesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sections = ModeRules.forMode(mode.label);
-
     return Scaffold(
-      backgroundColor: dark,
+      backgroundColor: ModeRulesScreen.dark,
       appBar: AppBar(
-        backgroundColor: dark,
+        backgroundColor: ModeRulesScreen.dark,
         foregroundColor: Colors.white,
         title: Text(
-          '${mode.label} RULES',
+          '${widget.mode.label} RULES',
           style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1),
         ),
       ),
@@ -161,7 +193,7 @@ class ModeRulesScreen extends StatelessWidget {
             height: 50,
             child: ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: red,
+                backgroundColor: ModeRulesScreen.red,
                 foregroundColor: Colors.white,
               ),
               onPressed: () => openTournaments(context),
@@ -173,21 +205,54 @@ class ModeRulesScreen extends StatelessWidget {
           ),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          header(),
-          const SizedBox(height: 16),
-          for (final s in sections) sectionCard(s),
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Tournament join karne ka matlab hai ki tumne ye rules padh liye hain.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white54, fontSize: 12),
-            ),
-          ),
-        ],
+      body: FutureBuilder<List<RuleSection>>(
+        future: rulesFuture,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Rules load nahi ho paye: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() {
+                        rulesFuture = ModeRules.loadForMode(
+                          widget.game,
+                          widget.mode.label,
+                        );
+                      }),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              header(),
+              const SizedBox(height: 16),
+              for (final section in snapshot.data!) sectionCard(section),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Tournament join karne ka matlab hai ki tumne ye rules padh liye hain.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

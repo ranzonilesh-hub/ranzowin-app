@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'admin_announcement_screen.dart';
@@ -8,6 +9,7 @@ import 'admin_ban_screen.dart';
 import 'admin_deposits_screen.dart';
 import 'admin_tournaments_screen.dart';
 import 'admin_coin_grant_screen.dart';
+import 'admin_withdrawals_screen.dart';
 import 'game_modes.dart';
 
 class AdminCreateTournamentScreen extends StatefulWidget {
@@ -119,6 +121,24 @@ class _AdminCreateTournamentScreenState
     setState(() => isSaving = true);
 
     try {
+      if (kIsWeb) {
+        await FirebaseFirestore.instance.collection('tournaments').add({
+          'name': name,
+          'game': selectedGame,
+          'mode': selectedMode,
+          'dateTime': Timestamp.fromDate(startDateTime!),
+          'maxPlayers': maxPlayers,
+          'isPaid': isPaid,
+          'entryFee': entryFee,
+          'prize': prize,
+          if (perKill > 0) 'perKill': perKill,
+          'players': <String>[],
+          'status': 'upcoming',
+          'createdBy':
+              FirebaseAuth.instance.currentUser?.uid ?? '',
+          'createdAt': FieldValue.serverTimestamp(),
+        }).timeout(const Duration(seconds: 15));
+      } else {
       await FirebaseFirestore.instance.collection('tournaments').add({
         'name': name,
         'game': selectedGame,
@@ -134,6 +154,7 @@ class _AdminCreateTournamentScreenState
         'createdBy': FirebaseAuth.instance.currentUser?.uid,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      }
 
       showMessage('Tournament ban gaya!');
 
@@ -252,6 +273,18 @@ class _AdminCreateTournamentScreenState
             },
             icon: const Icon(Icons.add_card),
             tooltip: 'Manual coin grant',
+          ),
+          IconButton(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const AdminWithdrawalsScreen(),
+                ),
+              );
+            },
+            icon: const Icon(Icons.payments),
+            tooltip: 'Withdrawal requests',
           ),
           IconButton(
             onPressed: () async => await FirebaseAuth.instance.signOut(),

@@ -1,10 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'info_page.dart';
 import '../services/ban_service.dart';
 import '../services/device_service.dart';
+import '../services/firestore_rest_service.dart';
 import '../services/registration_coordinator.dart';
 
 class RegisterScreen extends StatefulWidget {
@@ -136,7 +138,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
         email: email,
         password: password,
-      );
+      ).timeout(const Duration(seconds: 15));
 
       final user = cred.user;
       if (user != null) {
@@ -150,7 +152,71 @@ class _RegisterScreenState extends State<RegisterScreen> {
         final db = FirebaseFirestore.instance;
 
         try {
-          await db.runTransaction((tx) async {
+          if (kIsWeb) {
+            final rest = FirestoreRestService();
+            final normalizedDob = DateTime(dob!.year, dob!.month, dob!.day);
+            await rest.commitWrites([
+              rest.writeDocument(
+                'registration_claims/email_$normalizedEmail',
+                {
+                  'claimKey': 'email_$normalizedEmail',
+                  'uid': user.uid,
+                  'email': normalizedEmail,
+                },
+                serverTimestampFields: const ['createdAt'],
+              ),
+              rest.writeDocument(
+                'registration_claims/phone_$mobile',
+                {
+                  'claimKey': 'phone_$mobile',
+                  'uid': user.uid,
+                  'phone': mobile,
+                },
+                serverTimestampFields: const ['createdAt'],
+              ),
+              rest.writeDocument(
+                'users/${user.uid}',
+                {
+                  'email': normalizedEmail,
+                  'role': 'player',
+                },
+                serverTimestampFields: const ['createdAt'],
+              ),
+              rest.writeDocument(
+                'user_details/${user.uid}',
+                {
+                  'fullName': name,
+                  'email': normalizedEmail,
+                  'mobile': mobile,
+                  'dob': normalizedDob,
+                  'termsAccepted': true,
+                },
+                serverTimestampFields: const [
+                  'termsAcceptedAt',
+                  'createdAt',
+                ],
+              ),
+              rest.writeDocument(
+                'wallets/${user.uid}',
+                {
+                  'balance': 10,
+                  'winnings': 0,
+                  'joiningBonus': 10,
+                },
+                serverTimestampFields: const ['updatedAt'],
+              ),
+              rest.writeDocument(
+                'wallet_transactions/signup_${user.uid}',
+                {
+                  'uid': user.uid,
+                  'type': 'signup',
+                  'amount': 10,
+                },
+                serverTimestampFields: const ['createdAt'],
+              ),
+            ]).timeout(const Duration(seconds: 15));
+          } else {
+            await db.runTransaction((tx) async {
             final emailRef = db
                 .collection('registration_claims')
                 .doc('email_$normalizedEmail');
@@ -233,6 +299,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               },
             );
           });
+          }
         } catch (e) {
           try {
             await user.delete();

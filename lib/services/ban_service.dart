@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'device_service.dart';
+import 'firestore_rest_service.dart';
 
 class BanService {
   // Ban list ki key: type + value (jaise email_abc@gmail.com)
@@ -18,6 +19,18 @@ class BanService {
   static Future<bool> exists(String type, String value) async {
     if (value.trim().isEmpty) return false;
     final id = key(type, value);
+    if (kIsWeb) {
+      try {
+        final doc = await FirestoreRestService()
+            .getDocument('bans/$id')
+            .timeout(const Duration(seconds: 10));
+        debugPrint('BAN check result: ${doc != null}');
+        return doc != null;
+      } catch (e) {
+        debugPrint('BAN check failed: $e');
+        return false;
+      }
+    }
     try {
       final d =
           await FirebaseFirestore.instance.collection('bans').doc(id).get();
@@ -30,6 +43,17 @@ class BanService {
   }
 
   static Future<bool> _claimExists(String claimKey) async {
+    if (kIsWeb) {
+      try {
+        final doc = await FirestoreRestService()
+            .getDocument('registration_claims/$claimKey')
+            .timeout(const Duration(seconds: 10));
+        return doc != null;
+      } catch (e) {
+        debugPrint('CLAIM check failed: $e');
+        return false;
+      }
+    }
     try {
       final doc = await FirebaseFirestore.instance
           .collection('registration_claims')
@@ -77,6 +101,21 @@ class BanService {
     if (user == null) return false;
 
     debugPrint('BAN check started for current user');
+
+    if (kIsWeb) {
+      try {
+        final banned = await FirestoreRestService()
+            .getDocument('banned_users/${user.uid}')
+            .timeout(const Duration(seconds: 10));
+        if (banned != null) return true;
+      } catch (e) {
+        debugPrint('BAN banned_users -> ERROR: $e');
+      }
+      if (await exists('email', user.email ?? '')) return true;
+      final dev = await DeviceService.getDeviceId();
+      if (dev != null && await exists('device', dev)) return true;
+      return false;
+    }
 
     try {
       final b = await FirebaseFirestore.instance

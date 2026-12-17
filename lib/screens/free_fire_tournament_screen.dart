@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../services/firestore_rest_service.dart';
 import 'game_modes.dart';
 import 'mode_rules_screen.dart';
 import 'tournament_ui.dart';
@@ -18,6 +22,10 @@ class FreeFireTournamentScreen extends StatefulWidget {
 
 class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
   late final Stream<QuerySnapshot<Map<String, dynamic>>> _tournamentsStream;
+  final Map<String, int> _webCounts = {};
+  Timer? _webRefreshTimer;
+  bool _webLoaded = false;
+  String? _webError;
 
   @override
   void initState() {
@@ -25,9 +33,60 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
     // Read a bounded set without filtering on inconsistent status values.
     _tournamentsStream = FirebaseFirestore.instance
         .collection('tournaments')
-        .orderBy(FieldPath.documentId)
+        .orderBy('dateTime', descending: true)
         .limit(100)
         .snapshots();
+    if (kIsWeb) {
+      _loadWebCounts();
+      _webRefreshTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _loadWebCounts(),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _webRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadWebCounts() async {
+    try {
+      final rest = FirestoreRestService();
+      final rows = await rest
+          .listDocuments(collection: 'tournaments', orderBy: 'dateTime')
+          .timeout(const Duration(seconds: 8));
+      final counts = <String, int>{};
+      for (final row in rows) {
+        final fields = rest.decodeFields(
+          Map<String, dynamic>.from(row['fields'] as Map),
+        );
+        if ((fields['game'] ?? '').toString().trim().toLowerCase() !=
+            'free fire') {
+          continue;
+        }
+        final status = normalizeTournamentStatus(fields['status']);
+        if (status == 'completed' || status == 'cancelled') continue;
+        final mode = (fields['mode'] ?? '').toString().trim().toLowerCase();
+        if (mode.isNotEmpty) counts[mode] = (counts[mode] ?? 0) + 1;
+      }
+      if (!mounted) return;
+      setState(() {
+        _webCounts
+          ..clear()
+          ..addAll(counts);
+        _webLoaded = true;
+        _webError = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _webLoaded = true;
+          _webError = error.toString();
+        });
+      }
+    }
   }
 
   // Mode dabane par pehle uske rules ka page khulta hai
@@ -40,8 +99,8 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
     );
   }
 
-  // Har mode ke chalu Free Fire tournaments mein judne wale players ka total
-  Map<String, int> countPlayers(QuerySnapshot<Map<String, dynamic>> snap) {
+  // Mode badges show the number of active tournaments, not joined players.
+  Map<String, int> countTournaments(QuerySnapshot<Map<String, dynamic>> snap) {
     final out = <String, int>{};
     for (final d in snap.docs) {
       final data = d.data();
@@ -51,10 +110,8 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
       final status = normalizeTournamentStatus(data['status']);
       if (status == 'completed' || status == 'cancelled') continue;
 
-      final mode = (data['mode'] ?? '').toString();
-      final players = data['players'];
-      final n = players is List ? players.length : 0;
-      out[mode] = (out[mode] ?? 0) + n;
+      final mode = (data['mode'] ?? '').toString().trim().toLowerCase();
+      if (mode.isNotEmpty) out[mode] = (out[mode] ?? 0) + 1;
     }
     return out;
   }
@@ -163,7 +220,9 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: FreeFireTournamentScreen.red.withValues(alpha: 0.7),
+                      color: FreeFireTournamentScreen.red.withValues(
+                        alpha: 0.7,
+                      ),
                       width: 1.2,
                     ),
                   ),
@@ -191,29 +250,72 @@ class _FreeFireTournamentScreenState extends State<FreeFireTournamentScreen> {
         ),
       ),
       body: SafeArea(
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: _tournamentsStream,
-          builder: (context, snap) {
-            final counts = snap.hasData
-                ? countPlayers(snap.data!)
-                : <String, int>{};
+        child: kIsWeb
+            ? _webLoaded
+                  ? _webError != null
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Tournament count load nahi ho paya: $_webError',
+                                  textAlign: TextAlign.center,
+                                ),
+                                TextButton(
+                                  onPressed: _loadWebCounts,
+                                  child: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          )
+                        : GridView.builder(
+                            padding: const EdgeInsets.all(12),
+                            itemCount: modes.length,
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 3,
+                                  crossAxisSpacing: 10,
+                                  mainAxisSpacing: 10,
+                                  childAspectRatio: 0.78,
+                                ),
+                            itemBuilder: (context, index) {
+                              final m = modes[index];
+                              return modeTile(
+                                context,
+                                m,
+                                _webCounts[m.label.trim().toLowerCase()] ?? 0,
+                              );
+                            },
+                          )
+                  : const Center(child: CircularProgressIndicator())
+            : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                stream: _tournamentsStream,
+                builder: (context, snap) {
+                  final counts = snap.hasData
+                      ? countTournaments(snap.data!)
+                      : <String, int>{};
 
-            return GridView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: modes.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-                childAspectRatio: 0.78,
+                  return GridView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: modes.length,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 0.78,
+                        ),
+                    itemBuilder: (context, index) {
+                      final m = modes[index];
+                      return modeTile(
+                        context,
+                        m,
+                        counts[m.label.trim().toLowerCase()] ?? 0,
+                      );
+                    },
+                  );
+                },
               ),
-              itemBuilder: (context, index) {
-                final m = modes[index];
-                return modeTile(context, m, counts[m.label] ?? 0);
-              },
-            );
-          },
-        ),
       ),
     );
   }

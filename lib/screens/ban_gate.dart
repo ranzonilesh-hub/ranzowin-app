@@ -1,5 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'dart:async';
 
 import '../services/ban_service.dart';
 import '../services/device_service.dart';
@@ -24,9 +26,17 @@ class _BanGateState extends State<BanGate> {
   }
 
   Future<void> check() async {
-    await DeviceService.register();
-    final b = await BanService.isCurrentUserBanned();
-    if (mounted) setState(() => banned = b);
+    try {
+      await DeviceService.register().timeout(
+        const Duration(seconds: 3),
+      );
+      final b = await BanService.isCurrentUserBanned().timeout(
+        Duration(seconds: kIsWeb ? 8 : 12),
+      );
+      if (mounted) setState(() => banned = b);
+    } catch (_) {
+      if (mounted) setState(() => banned = false);
+    }
   }
 
   @override

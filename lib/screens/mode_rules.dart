@@ -1,3 +1,8 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+
+import '../services/firestore_rest_service.dart';
+
 class RuleSection {
   final String title;
   final List<String> points;
@@ -95,6 +100,80 @@ class ModeRules {
       'The player is responsible for network or phone disconnections.',
     ]),
   ];
+
+  static Future<List<RuleSection>> loadForMode(
+    String game,
+    String label,
+  ) async {
+    Map<String, dynamic>? modeRule;
+    if (kIsWeb) {
+      final rest = FirestoreRestService();
+      final document = await rest.getDocument('config/mode_rules');
+      if (document != null && document['fields'] is Map) {
+        final data = rest.decodeFields(
+          Map<String, dynamic>.from(document['fields'] as Map),
+        );
+        modeRule = _modeRule(data['modeRules'], game, label);
+      }
+    } else {
+      final document = await FirebaseFirestore.instance
+          .collection('config')
+          .doc('mode_rules')
+          .get();
+      modeRule = _modeRule(document.data()?['modeRules'], game, label);
+    }
+
+    return fromAdminRule(label, modeRule);
+  }
+
+  static List<RuleSection> fromAdminRule(
+    String label,
+    Map<String, dynamic>? modeRule,
+  ) {
+    if (modeRule == null) return forMode(label);
+    final inheritedRoomRules = common.firstWhere(
+      (section) => section.title == 'Room and join',
+    );
+    final inheritedFairPlayRules = common.firstWhere(
+      (section) => section.title == 'Fair play',
+    );
+    final sections = <RuleSection>[
+      for (final entry in [
+        ('Match format', 'format'),
+        ('Match timing', 'time'),
+        ('Room and joining', 'room'),
+        ('Fair play', 'fairPlay'),
+      ])
+        if ((modeRule[entry.$2] ?? '').toString().trim().isNotEmpty)
+          RuleSection(entry.$1, [
+            (modeRule[entry.$2] ?? '').toString().trim(),
+            if (entry.$2 == 'room') ...inheritedRoomRules.points,
+            if (entry.$2 == 'fairPlay') ...inheritedFairPlayRules.points,
+          ]),
+    ];
+    if (sections.isEmpty) return forMode(label);
+    return [
+      ...sections,
+      ...common.where((section) => section.title == 'Result'),
+    ];
+  }
+
+  static Map<String, dynamic>? _modeRule(
+    dynamic rawModeRules,
+    String game,
+    String label,
+  ) {
+    if (rawModeRules is! Map) return null;
+    final gameRules = rawModeRules[game];
+    if (gameRules is! Map) return null;
+    final modeRule = gameRules[label];
+    if (modeRule is! Map) return null;
+    return Map<String, dynamic>.fromEntries(
+      modeRule.entries.map(
+        (entry) => MapEntry(entry.key.toString(), entry.value),
+      ),
+    );
+  }
 
   static List<RuleSection> forMode(String label) {
     if (label.startsWith('CS ') || label.startsWith('LW ')) {

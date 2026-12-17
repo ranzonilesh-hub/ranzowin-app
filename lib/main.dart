@@ -1,20 +1,28 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'firebase_options.dart';
+import 'screens/download_screen.dart';
+import 'screens/info_page.dart';
 import 'screens/login_screen.dart';
+import 'screens/public_support_screen.dart';
 import 'screens/role_gate.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  FirebaseFirestore.instance.settings = const Settings(
-    persistenceEnabled: true,
-    cacheSizeBytes: 20 * 1024 * 1024,
-  );
+  if (!kIsWeb) {
+    FirebaseFirestore.instance.settings = const Settings(
+      persistenceEnabled: true,
+      cacheSizeBytes: 20 * 1024 * 1024,
+    );
+  }
 
   runApp(const MyApp());
 }
@@ -24,9 +32,27 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final routes = <String, WidgetBuilder>{
+      '/': (_) => const AuthGate(),
+      '/download.html': (_) => const DownloadScreen(),
+      '/terms': (_) =>
+          const InfoPage(title: 'Terms & Conditions', body: LegalTexts.terms),
+      '/privacy': (_) =>
+          const InfoPage(title: 'Privacy Policy', body: LegalTexts.privacy),
+      '/support': (_) => const PublicSupportScreen(),
+    };
+    final uri = Uri.base;
+    final requestedRoute = kIsWeb
+        ? (uri.fragment.startsWith('/')
+              ? uri.fragment.split('?').first
+              : uri.path)
+        : '/';
+
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'RANZOWIN Tournament',
+      initialRoute: routes.containsKey(requestedRoute) ? requestedRoute : '/',
+      routes: routes,
       theme: ThemeData(
         colorScheme:
             ColorScheme.fromSeed(
@@ -68,13 +94,34 @@ class MyApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const AuthGate(),
     );
   }
 }
 
-class AuthGate extends StatelessWidget {
+class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  Timer? _authFallbackTimer;
+  bool _authTimedOut = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _authFallbackTimer = Timer(const Duration(seconds: 6), () {
+      if (mounted) setState(() => _authTimedOut = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _authFallbackTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +129,9 @@ class AuthGate extends StatelessWidget {
       stream: FirebaseAuth.instance.authStateChanges(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
+          if (_authTimedOut) {
+            return const LoginScreen();
+          }
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );

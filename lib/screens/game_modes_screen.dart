@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../services/firestore_rest_service.dart';
 import 'game_modes.dart';
 import 'tournament_list_screen.dart';
 import 'tournament_ui.dart';
@@ -45,6 +49,10 @@ class GameModesScreen extends StatefulWidget {
 class _GameModesScreenState extends State<GameModesScreen> {
   late final Future<List<String>> assetsFuture;
   late final Stream<QuerySnapshot<Map<String, dynamic>>> tournamentsStream;
+  final List<Map<String, dynamic>> _webTournaments = [];
+  Timer? _webRefreshTimer;
+  bool _webLoaded = false;
+  String? _webError;
 
   @override
   void initState() {
@@ -53,9 +61,53 @@ class _GameModesScreenState extends State<GameModesScreen> {
     // Read a bounded set without filtering on inconsistent status values.
     tournamentsStream = FirebaseFirestore.instance
         .collection('tournaments')
-        .orderBy(FieldPath.documentId)
+        .orderBy('dateTime', descending: true)
         .limit(100)
         .snapshots();
+    if (kIsWeb) {
+      _loadWebTournaments();
+      _webRefreshTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _loadWebTournaments(),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _webRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadWebTournaments() async {
+    try {
+      final rest = FirestoreRestService();
+      final rows = await rest
+          .listDocuments(collection: 'tournaments', orderBy: 'dateTime')
+          .timeout(const Duration(seconds: 8));
+      final docs = rows
+          .map(
+            (row) => rest.decodeFields(
+              Map<String, dynamic>.from(row['fields'] as Map),
+            ),
+          )
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _webTournaments
+          ..clear()
+          ..addAll(docs);
+        _webLoaded = true;
+        _webError = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _webLoaded = true;
+          _webError = error.toString();
+        });
+      }
+    }
   }
 
   // App ke andar jitni images bundle hui hain unki list
@@ -100,6 +152,137 @@ class _GameModesScreenState extends State<GameModesScreen> {
     );
   }
 
+  Widget _buildGrid(
+    List<String> assets,
+    List<Map<String, dynamic>> docs,
+    List<_Tile> tiles,
+    String gameKey,
+  ) {
+    int countFor(String? mode) {
+      return docs.where((m) {
+        final status = normalizeTournamentStatus(m['status']);
+        if (status == 'completed' || status == 'cancelled') return false;
+        final game = (m['game'] ?? '').toString().trim().toLowerCase();
+        if (game != gameKey) return false;
+        if (mode == null) return true;
+        return (m['mode'] ?? '').toString().trim().toLowerCase() ==
+            mode.trim().toLowerCase();
+      }).length;
+    }
+
+    return GridView.builder(
+      padding: const EdgeInsets.all(16),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+        childAspectRatio: 0.82,
+      ),
+      itemCount: tiles.length,
+      itemBuilder: (context, i) {
+        final t = tiles[i];
+        final count = countFor(t.mode);
+        final image = imageFor(assets, t.slug);
+
+        return GestureDetector(
+          onTap: () => openTile(context, t),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Column(
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (image != null)
+                        Image.asset(
+                          image,
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.high,
+                          errorBuilder: (context, error, stack) =>
+                              Container(color: t.c2),
+                        )
+                      else
+                        Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [t.c1, t.c2],
+                            ),
+                          ),
+                          child: Center(
+                            child: Icon(
+                              t.icon,
+                              size: 44,
+                              color: Colors.white70,
+                            ),
+                          ),
+                        ),
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.circle,
+                                size: 7,
+                                color: count > 0
+                                    ? Colors.greenAccent
+                                    : Colors.grey,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '$count',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: double.infinity,
+                  height: 36,
+                  alignment: Alignment.center,
+                  color: Colors.red,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    t.label,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final game = widget.game;
@@ -132,6 +315,30 @@ class _GameModesScreenState extends State<GameModesScreen> {
         future: assetsFuture,
         builder: (context, assetSnap) {
           final assets = assetSnap.data ?? const <String>[];
+
+          if (kIsWeb) {
+            if (!_webLoaded) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (_webError != null) {
+              return Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Tournament count load nahi ho paya: $_webError',
+                      textAlign: TextAlign.center,
+                    ),
+                    TextButton(
+                      onPressed: _loadWebTournaments,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              );
+            }
+            return _buildGrid(assets, _webTournaments, tiles, gameKey);
+          }
 
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: tournamentsStream,

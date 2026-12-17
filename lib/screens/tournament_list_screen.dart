@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'join_helper.dart';
 import 'player_profile_screen.dart';
 import 'tournament_detail_screen.dart';
 import 'tournament_ui.dart';
+import '../services/firestore_rest_service.dart';
 
 class TournamentListScreen extends StatefulWidget {
   final bool showLogout;
@@ -36,17 +38,33 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
   bool _hasMoreTournaments = false;
   bool _loadingMore = false;
   Timer? timer;
+  Timer? _webRefreshTimer;
+  final List<Map<String, dynamic>> _webTournaments = [];
+  bool _webLoading = false;
+  String? _webError;
   Map<String, String> _lastStatesById = const {};
 
   @override
   void initState() {
     super.initState();
     assetsFuture = loadAssetList();
-    tournamentsStream = FirebaseFirestore.instance
-        .collection('tournaments')
-        .orderBy(FieldPath.documentId)
-        .limit(_pageSize)
-        .snapshots();
+    if (kIsWeb) {
+      tournamentsStream = FirebaseFirestore.instance
+          .collection('tournaments')
+          .limit(1)
+          .snapshots();
+      _loadWebTournaments();
+      _webRefreshTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _loadWebTournaments(),
+      );
+    } else {
+      tournamentsStream = FirebaseFirestore.instance
+          .collection('tournaments')
+          .orderBy('dateTime', descending: true)
+          .limit(_pageSize)
+          .snapshots();
+    }
     // Match ka time aate hi Upcoming se Live mein chala jaye (sirf state badalne par rebuild)
     timer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
@@ -67,7 +85,36 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
   @override
   void dispose() {
     timer?.cancel();
+    _webRefreshTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadWebTournaments() async {
+    if (!mounted || _webLoading) return;
+    setState(() => _webLoading = true);
+    try {
+      final rows = await FirestoreRestService()
+          .listDocuments(
+            collection: 'tournaments',
+            orderBy: 'dateTime',
+            limit: 100,
+          )
+          .timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      setState(() {
+        _webTournaments
+          ..clear()
+          ..addAll(rows);
+        _webLoading = false;
+        _webError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _webLoading = false;
+        _webError = e.toString();
+      });
+    }
   }
 
   Future<void> _loadMoreTournaments(
@@ -119,7 +166,7 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
     return ta.compareTo(tb);
   }
 
-  Widget tabBar(Map<String, List<QueryDocumentSnapshot>> g) {
+  Widget tabBar(dynamic g) {
     Widget item(int i, IconData icon, String label, int? count) {
       final sel = tab == i;
       final fg = sel ? Colors.white : TUI.sub;
@@ -517,6 +564,218 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
     );
   }
 
+  Widget _buildWebBody(String? uid) {
+    if (_webLoading && _webTournaments.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_webError != null && _webTournaments.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.cloud_off, color: TUI.sub, size: 48),
+              const SizedBox(height: 12),
+              const Text(
+                'Tournaments load nahi ho paaye',
+                style: TextStyle(color: TUI.text),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _webError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: TUI.sub, fontSize: 12),
+              ),
+              TextButton(
+                onPressed: _loadWebTournaments,
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final rest = FirestoreRestService();
+    final dataRows = _webTournaments
+        .map((row) {
+          final fields = rest.decodeFields(
+            Map<String, dynamic>.from(row['fields'] as Map),
+          );
+          if (fields['dateTime'] is DateTime) {
+            fields['dateTime'] = Timestamp.fromDate(
+              fields['dateTime'] as DateTime,
+            );
+          }
+          fields['players'] = fields['players'] is List
+              ? List<String>.from(
+                  (fields['players'] as List).map((e) => e.toString()),
+                )
+              : <String>[];
+          return {'id': row['id'].toString(), 'data': fields};
+        })
+        .where((row) {
+          final data = row['data'] as Map<String, dynamic>;
+          if (widget.game != null && norm(data['game']) != norm(widget.game)) {
+            return false;
+          }
+          if (widget.mode != null && norm(data['mode']) != norm(widget.mode)) {
+            return false;
+          }
+          return true;
+        })
+        .toList();
+
+    final live = <Map<String, dynamic>>[];
+    final upcoming = <Map<String, dynamic>>[];
+    final results = <Map<String, dynamic>>[];
+    for (final row in dataRows) {
+      final data = row['data'] as Map<String, dynamic>;
+      final state = matchState(data);
+      if (state == 'live') {
+        live.add(row);
+      } else if (state == 'completed' || state == 'cancelled') {
+        results.add(row);
+      } else {
+        upcoming.add(row);
+      }
+    }
+    final groups = [live, upcoming, results];
+    final emptyTexts = [
+      'Abhi koi live match nahi hai',
+      'Abhi koi upcoming match nahi hai',
+      'Abhi koi result nahi hai',
+    ];
+    final current = groups[tab];
+
+    return RefreshIndicator(
+      onRefresh: _loadWebTournaments,
+      child: Column(
+        children: [
+          tabBar({'live': live, 'upcoming': upcoming, 'result': results}),
+          Expanded(
+            child: current.isEmpty
+                ? ListView(
+                    children: [
+                      const SizedBox(height: 40),
+                      Center(
+                        child: Text(
+                          emptyTexts[tab],
+                          style: const TextStyle(color: TUI.sub),
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                    itemCount: current.length,
+                    itemBuilder: (context, index) {
+                      final row = current[index];
+                      final data = row['data'] as Map<String, dynamic>;
+                      final id = row['id'].toString();
+                      final name = (data['name'] ?? '').toString();
+                      final gameName = (data['game'] ?? '').toString();
+                      final mode = (data['mode'] ?? '').toString();
+                      final prize = (data['prize'] ?? '').toString();
+                      final fee = ((data['entryFee'] ?? 0) as num).toInt();
+                      final players = List<String>.from(
+                        data['players'] as List,
+                      );
+                      final maxPlayers = ((data['maxPlayers'] ?? 0) as num)
+                          .toInt();
+                      final dateTime = (data['dateTime'] as Timestamp?)
+                          ?.toDate();
+                      return GestureDetector(
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  TournamentDetailScreen(tournamentId: id),
+                            ),
+                          );
+                        },
+                        child: tuiCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                name,
+                                style: const TextStyle(
+                                  color: TUI.text,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '$gameName • $mode',
+                                style: const TextStyle(color: TUI.sub),
+                              ),
+                              const SizedBox(height: 12),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  statValue(
+                                    prize.isEmpty ? '-' : prize,
+                                    coin: int.tryParse(prize) != null,
+                                  ),
+                                  statValue(
+                                    data['isPaid'] == true && fee > 0
+                                        ? '$fee coins'
+                                        : 'FREE',
+                                    coin: data['isPaid'] == true && fee > 0,
+                                  ),
+                                ],
+                              ),
+                              if (dateTime != null) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  formatWhen(dateTime),
+                                  style: const TextStyle(
+                                    color: TUI.sub,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Text(
+                                '${players.length}/${maxPlayers > 0 ? maxPlayers : '-'} players',
+                                style: const TextStyle(
+                                  color: TUI.sub,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton(
+                                  onPressed: players.contains(uid)
+                                      ? null
+                                      : () => joinTournamentData(
+                                          context,
+                                          id,
+                                          data,
+                                        ),
+                                  child: Text(
+                                    players.contains(uid) ? 'JOINED' : 'JOIN',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -551,139 +810,148 @@ class _TournamentListScreenState extends State<TournamentListScreen> {
             ),
         ],
       ),
-      body: FutureBuilder<List<String>>(
-        future: assetsFuture,
-        builder: (context, assetSnap) {
-          final assets = assetSnap.data ?? const <String>[];
+      body: kIsWeb
+          ? _buildWebBody(uid)
+          : FutureBuilder<List<String>>(
+              future: assetsFuture,
+              builder: (context, assetSnap) {
+                final assets = assetSnap.data ?? const <String>[];
 
-          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: tournamentsStream,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return Center(
-                  child: Text(
-                    'Error: ${snapshot.error}',
-                    style: const TextStyle(color: TUI.sub),
-                  ),
+                return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  stream: tournamentsStream,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: Text(
+                          'Error: ${snapshot.error}',
+                          style: const TextStyle(color: TUI.sub),
+                        ),
+                      );
+                    }
+                    if (snapshot.connectionState == ConnectionState.waiting &&
+                        !snapshot.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+
+                    final firstPage = snapshot.data?.docs ?? [];
+                    final allById =
+                        <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
+                          for (final doc in _olderTournaments) doc.id: doc,
+                          for (final doc in firstPage) doc.id: doc,
+                        };
+                    _latestDocs = allById.values.toList();
+                    final nextStates = <String, String>{};
+                    final all = allById.values.where((d) {
+                      final m = d.data();
+                      if (widget.game != null &&
+                          norm(m['game']) != norm(widget.game)) {
+                        return false;
+                      }
+                      if (widget.mode != null &&
+                          norm(m['mode']) != norm(widget.mode)) {
+                        return false;
+                      }
+                      return true;
+                    }).toList();
+
+                    final groups = <String, List<QueryDocumentSnapshot>>{
+                      'live': [],
+                      'upcoming': [],
+                      'result': [],
+                    };
+                    for (final d in all) {
+                      final s = matchState(d.data());
+                      nextStates[d.id] = s;
+                      if (s == 'live') {
+                        groups['live']!.add(d);
+                      } else if (s == 'upcoming') {
+                        groups['upcoming']!.add(d);
+                      } else {
+                        groups['result']!.add(d);
+                      }
+                    }
+                    _lastStatesById = nextStates;
+                    groups['live']!.sort(byTime);
+                    groups['upcoming']!.sort(byTime);
+                    groups['result']!.sort((a, b) => byTime(b, a));
+
+                    const keys = ['live', 'upcoming', 'result'];
+                    const emptyTexts = [
+                      'Abhi koi live match nahi hai',
+                      'Abhi koi upcoming match nahi hai',
+                      'Abhi koi result nahi hai',
+                    ];
+                    final current = groups[keys[tab]]!;
+                    final cursor = _olderTournaments.isNotEmpty
+                        ? _olderTournaments.last
+                        : firstPage.isNotEmpty
+                        ? firstPage.last
+                        : null;
+                    final canLoadMore =
+                        cursor != null &&
+                        (_olderTournaments.isEmpty
+                            ? firstPage.length == _pageSize
+                            : _hasMoreTournaments);
+                    final emptyOffset = current.isEmpty ? 1 : 0;
+
+                    return Column(
+                      children: [
+                        tabBar(groups),
+                        Expanded(
+                          child: ListView.builder(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                            itemCount:
+                                current.length +
+                                emptyOffset +
+                                (canLoadMore ? 1 : 0),
+                            itemBuilder: (context, i) {
+                              if (current.isEmpty && i == 0) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 32,
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      emptyTexts[tab],
+                                      style: const TextStyle(color: TUI.sub),
+                                    ),
+                                  ),
+                                );
+                              }
+                              if (canLoadMore &&
+                                  i == current.length + emptyOffset) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  child: Center(
+                                    child: TextButton(
+                                      onPressed: _loadingMore
+                                          ? null
+                                          : () => _loadMoreTournaments(cursor),
+                                      child: Text(
+                                        _loadingMore
+                                            ? 'Loading tournaments...'
+                                            : 'Load more tournaments',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
+                              return tournamentCard(
+                                current[i - emptyOffset],
+                                assets,
+                                uid,
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 );
-              }
-              if (snapshot.connectionState == ConnectionState.waiting &&
-                  !snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
-
-              final firstPage = snapshot.data?.docs ?? [];
-              final allById =
-                  <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
-                    for (final doc in _olderTournaments) doc.id: doc,
-                    for (final doc in firstPage) doc.id: doc,
-                  };
-              _latestDocs = allById.values.toList();
-              final nextStates = <String, String>{};
-              final all = allById.values.where((d) {
-                final m = d.data();
-                if (widget.game != null &&
-                    norm(m['game']) != norm(widget.game)) {
-                  return false;
-                }
-                if (widget.mode != null &&
-                    norm(m['mode']) != norm(widget.mode)) {
-                  return false;
-                }
-                return true;
-              }).toList();
-
-              final groups = <String, List<QueryDocumentSnapshot>>{
-                'live': [],
-                'upcoming': [],
-                'result': [],
-              };
-              for (final d in all) {
-                final s = matchState(d.data());
-                nextStates[d.id] = s;
-                if (s == 'live') {
-                  groups['live']!.add(d);
-                } else if (s == 'upcoming') {
-                  groups['upcoming']!.add(d);
-                } else {
-                  groups['result']!.add(d);
-                }
-              }
-              _lastStatesById = nextStates;
-              groups['live']!.sort(byTime);
-              groups['upcoming']!.sort(byTime);
-              groups['result']!.sort((a, b) => byTime(b, a));
-
-              const keys = ['live', 'upcoming', 'result'];
-              const emptyTexts = [
-                'Abhi koi live match nahi hai',
-                'Abhi koi upcoming match nahi hai',
-                'Abhi koi result nahi hai',
-              ];
-              final current = groups[keys[tab]]!;
-              final cursor = _olderTournaments.isNotEmpty
-                  ? _olderTournaments.last
-                  : firstPage.isNotEmpty
-                  ? firstPage.last
-                  : null;
-              final canLoadMore =
-                  cursor != null &&
-                  (_olderTournaments.isEmpty
-                      ? firstPage.length == _pageSize
-                      : _hasMoreTournaments);
-              final emptyOffset = current.isEmpty ? 1 : 0;
-
-              return Column(
-                children: [
-                  tabBar(groups),
-                  Expanded(
-                    child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
-                      itemCount:
-                          current.length + emptyOffset + (canLoadMore ? 1 : 0),
-                      itemBuilder: (context, i) {
-                        if (current.isEmpty && i == 0) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 32),
-                            child: Center(
-                              child: Text(
-                                emptyTexts[tab],
-                                style: const TextStyle(color: TUI.sub),
-                              ),
-                            ),
-                          );
-                        }
-                        if (canLoadMore && i == current.length + emptyOffset) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            child: Center(
-                              child: TextButton(
-                                onPressed: _loadingMore
-                                    ? null
-                                    : () => _loadMoreTournaments(cursor),
-                                child: Text(
-                                  _loadingMore
-                                      ? 'Loading tournaments...'
-                                      : 'Load more tournaments',
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                        return tournamentCard(
-                          current[i - emptyOffset],
-                          assets,
-                          uid,
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              );
-            },
-          );
-        },
-      ),
+              },
+            ),
     );
   }
 }

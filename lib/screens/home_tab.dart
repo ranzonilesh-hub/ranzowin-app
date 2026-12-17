@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/firestore_rest_service.dart';
 import 'tournament_detail_screen.dart';
 import 'tournament_list_screen.dart';
 import 'tournament_ui.dart';
@@ -58,6 +60,10 @@ class _HomeTabState extends State<HomeTab> {
   StreamSubscription<User?>? _authSub;
   Stream<DocumentSnapshot>? _profileStream;
   late final Stream<QuerySnapshot> _tournamentsStream;
+  final List<Map<String, dynamic>> _webTournamentRows = [];
+  Timer? _webRefreshTimer;
+  bool _webTournamentsLoaded = false;
+  String? _webTournamentsError;
 
   @override
   void initState() {
@@ -67,6 +73,13 @@ class _HomeTabState extends State<HomeTab> {
         .orderBy('dateTime', descending: true)
         .limit(60)
         .snapshots();
+    if (kIsWeb) {
+      _loadWebTournaments();
+      _webRefreshTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => _loadWebTournaments(),
+      );
+    }
     _syncUser(FirebaseAuth.instance.currentUser);
     _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (!mounted) return;
@@ -80,13 +93,48 @@ class _HomeTabState extends State<HomeTab> {
     _emailName = (user?.email ?? 'Player').split('@').first;
     _profileStream = _uid == null
         ? null
-        : FirebaseFirestore.instance.collection('profiles').doc(_uid).snapshots();
+        : FirebaseFirestore.instance
+              .collection('profiles')
+              .doc(_uid)
+              .snapshots();
   }
 
   @override
   void dispose() {
     _authSub?.cancel();
+    _webRefreshTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadWebTournaments() async {
+    try {
+      final rest = FirestoreRestService();
+      final rows = await rest
+          .listDocuments(collection: 'tournaments', orderBy: 'dateTime')
+          .timeout(const Duration(seconds: 8));
+      final docs = rows.map((row) {
+        final fields = rest.decodeFields(
+          Map<String, dynamic>.from(row['fields'] as Map),
+        );
+        fields['id'] = row['id'].toString();
+        return fields;
+      }).toList();
+      if (!mounted) return;
+      setState(() {
+        _webTournamentRows
+          ..clear()
+          ..addAll(docs);
+        _webTournamentsLoaded = true;
+        _webTournamentsError = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _webTournamentsLoaded = true;
+          _webTournamentsError = error.toString();
+        });
+      }
+    }
   }
 
   static String formatDateTime(DateTime d) {
@@ -309,10 +357,7 @@ class _HomeTabState extends State<HomeTab> {
                         color: const Color(0xFF260606),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         alignment: Alignment.center,
-                        child: Image.asset(
-                          game.image!,
-                          fit: BoxFit.contain,
-                        ),
+                        child: Image.asset(game.image!, fit: BoxFit.contain),
                       ),
                     ),
                   ),
@@ -589,6 +634,84 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
+  Widget _buildWebTournamentSection(String? uid) {
+    if (!_webTournamentsLoaded) {
+      return const Padding(
+        padding: EdgeInsets.all(30),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_webTournamentsError != null) {
+      return Text('Tournaments load nahi ho paye: $_webTournamentsError');
+    }
+
+    int countFor(String game) => _webTournamentRows.where((m) {
+      final status = normalizeTournamentStatus(m['status']);
+      return (m['game'] ?? '').toString().trim().toLowerCase() ==
+              game.trim().toLowerCase() &&
+          status != 'completed' &&
+          status != 'cancelled';
+    }).length;
+
+    final mine = _webTournamentRows
+        .where((m) {
+          final players = m['players'];
+          return uid != null &&
+              players is List &&
+              players.map((player) => player.toString()).contains(uid);
+        })
+        .take(5);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        sectionHeader(
+          'Esports Games',
+          'Apna game chuno aur khelo',
+          trailing: livePill(),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 235,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _games.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              final game = _games[index];
+              return gameCard(context, game, countFor(game.name));
+            },
+          ),
+        ),
+        const SizedBox(height: 26),
+        sectionHeader('My Contests', 'Tumhare latest tournaments'),
+        const SizedBox(height: 12),
+        if (mine.isEmpty)
+          emptyContests()
+        else
+          for (final m in mine)
+            Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Colors.red,
+                  child: Icon(Icons.emoji_events, color: Colors.white),
+                ),
+                title: Text(
+                  (m['name'] ?? '').toString(),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text((m['game'] ?? '').toString()),
+                trailing: Text(
+                  (m['status'] ?? 'upcoming').toString().toUpperCase(),
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final uid = _uid;
@@ -700,74 +823,77 @@ class _HomeTabState extends State<HomeTab> {
           const SizedBox(height: 26),
 
           // ===== Esports Games + My Contests =====
-          StreamBuilder<QuerySnapshot>(
-            stream: _tournamentsStream,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return Text('Error: ${snapshot.error}');
-              }
-              if (snapshot.connectionState == ConnectionState.waiting &&
-                  !snapshot.hasData) {
-                return const Padding(
-                  padding: EdgeInsets.all(30),
-                  child: Center(child: CircularProgressIndicator()),
-                );
-              }
+          if (kIsWeb)
+            _buildWebTournamentSection(uid)
+          else
+            StreamBuilder<QuerySnapshot>(
+              stream: _tournamentsStream,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Text('Error: ${snapshot.error}');
+                }
+                if (snapshot.connectionState == ConnectionState.waiting &&
+                    !snapshot.hasData) {
+                  return const Padding(
+                    padding: EdgeInsets.all(30),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
 
-              final docs = snapshot.data?.docs ?? [];
+                final docs = snapshot.data?.docs ?? [];
 
-              int countFor(String game) {
-                return docs.where((d) {
-                  final m = d.data() as Map<String, dynamic>;
-                  final s = normalizeTournamentStatus(m['status']);
-                  return m['game'] == game &&
-                      s != 'completed' &&
-                      s != 'cancelled';
-                }).length;
-              }
-
-              final mine = docs
-                  .where((d) {
+                int countFor(String game) {
+                  return docs.where((d) {
                     final m = d.data() as Map<String, dynamic>;
-                    final players = List<String>.from(m['players'] ?? []);
-                    return uid != null && players.contains(uid);
-                  })
-                  .toList()
-                  .take(5)
-                  .toList();
+                    final s = normalizeTournamentStatus(m['status']);
+                    return m['game'] == game &&
+                        s != 'completed' &&
+                        s != 'cancelled';
+                  }).length;
+                }
 
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  sectionHeader(
-                    'Esports Games',
-                    'Apna game chuno aur khelo',
-                    trailing: livePill(),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    height: 235,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _games.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 12),
-                      itemBuilder: (context, i) {
-                        final g = _games[i];
-                        return gameCard(context, g, countFor(g.name));
-                      },
+                final mine = docs
+                    .where((d) {
+                      final m = d.data() as Map<String, dynamic>;
+                      final players = List<String>.from(m['players'] ?? []);
+                      return uid != null && players.contains(uid);
+                    })
+                    .toList()
+                    .take(5)
+                    .toList();
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    sectionHeader(
+                      'Esports Games',
+                      'Apna game chuno aur khelo',
+                      trailing: livePill(),
                     ),
-                  ),
-                  const SizedBox(height: 26),
-                  sectionHeader('My Contests', 'Tumhare latest tournaments'),
-                  const SizedBox(height: 12),
-                  if (mine.isEmpty)
-                    emptyContests()
-                  else
-                    for (final d in mine) contestCard(context, d),
-                ],
-              );
-            },
-          ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      height: 235,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _games.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 12),
+                        itemBuilder: (context, i) {
+                          final g = _games[i];
+                          return gameCard(context, g, countFor(g.name));
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 26),
+                    sectionHeader('My Contests', 'Tumhare latest tournaments'),
+                    const SizedBox(height: 12),
+                    if (mine.isEmpty)
+                      emptyContests()
+                    else
+                      for (final d in mine) contestCard(context, d),
+                  ],
+                );
+              },
+            ),
         ],
       ),
     );

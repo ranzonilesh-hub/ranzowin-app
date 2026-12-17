@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../services/firestore_rest_service.dart';
 
 class AdminWithdrawalsScreen extends StatefulWidget {
   const AdminWithdrawalsScreen({super.key});
@@ -16,15 +21,58 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
       [];
   bool _hasMore = false;
   bool _loadingMore = false;
+  final List<Map<String, dynamic>> _webWithdrawals = [];
+  bool _webLoading = false;
+  Timer? _webRefreshTimer;
 
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      _loadWebWithdrawals();
+      _webRefreshTimer = Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _loadWebWithdrawals(),
+      );
+      return;
+    }
     _withdrawalsStream = FirebaseFirestore.instance
         .collection('withdraw_requests')
         .orderBy('createdAt', descending: true)
         .limit(_pageSize)
         .snapshots();
+  }
+
+  @override
+  void dispose() {
+    _webRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadWebWithdrawals() async {
+    if (!mounted || _webLoading) return;
+    setState(() => _webLoading = true);
+    try {
+      final rows = await FirestoreRestService()
+          .listCollection(
+            'withdraw_requests',
+            orderBy: 'createdAt',
+            descending: true,
+            limit: 100,
+          )
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      setState(() {
+        _webWithdrawals
+          ..clear()
+          ..addAll(rows);
+        _webLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _webLoading = false);
+      showMsg('Error: $e');
+    }
   }
 
   Future<void> _loadMore(
@@ -55,6 +103,144 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
   void showMsg(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> approveWebRequest(
+    BuildContext context,
+    Map<String, dynamic> row,
+  ) async {
+    final data = FirestoreRestService().decodeFields(
+      Map<String, dynamic>.from(row['fields'] as Map),
+    );
+    final method = (data['method'] ?? 'upi').toString();
+    final amount = ((data['amount'] ?? 0) as num).toInt();
+    final upiId = (data['upiId'] ?? '').toString();
+    final codeCtrl = TextEditingController();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          method == 'redeem'
+              ? 'Send Play Redeem Code'
+              : 'Approve UPI Withdraw?',
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Amount: ₹$amount'),
+            const SizedBox(height: 8),
+            if (method == 'upi')
+              Text(
+                'UPI ID: $upiId\n\nPehle UPI app se ₹$amount bhej dein, phir Approve dabayein.',
+              )
+            else
+              TextField(
+                controller: codeCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Enter Google Play Redeem Code',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+            child: const Text('Approve', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    if (method == 'redeem' && codeCtrl.text.trim().isEmpty) {
+      showMsg('Redeem Code likhna zaroori hai!');
+      return;
+    }
+    final rest = FirestoreRestService();
+    await rest.commitWrites([
+      rest.writeDocument(
+        'withdraw_requests/${row['id']}',
+        {
+          'status': 'approved',
+          'redeemCode':
+              method == 'redeem' ? codeCtrl.text.trim() : '',
+        },
+        serverTimestampFields: const ['approvedAt'],
+      ),
+    ]).timeout(const Duration(seconds: 15));
+    await _loadWebWithdrawals();
+    showMsg('Request approve ho gayi');
+  }
+
+  Future<void> rejectWebRequest(
+    BuildContext context,
+    Map<String, dynamic> row,
+  ) async {
+    final data = FirestoreRestService().decodeFields(
+      Map<String, dynamic>.from(row['fields'] as Map),
+    );
+    final uid = (data['uid'] ?? '').toString();
+    final amount = ((data['amount'] ?? 0) as num).toInt();
+    final winUsed = ((data['winningsUsed'] ?? 0) as num).toInt();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Reject & Refund Coins?'),
+        content: Text(
+          'Player ke wallet mein $amount coins wapas chale jayenge.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Back'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            child: const Text(
+              'Reject & Refund',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final rest = FirestoreRestService();
+    final wallet = await rest
+        .getDocument('wallets/$uid')
+        .timeout(const Duration(seconds: 12));
+    final walletFields = wallet == null
+        ? <String, dynamic>{}
+        : rest.decodeFields(
+            Map<String, dynamic>.from(wallet['fields'] as Map),
+          );
+    final balance = ((walletFields['balance'] ?? 0) as num).toInt();
+    final winnings = ((walletFields['winnings'] ?? 0) as num).toInt();
+    await rest.commitWrites([
+      rest.writeDocument(
+        'withdraw_requests/${row['id']}',
+        {'status': 'rejected'},
+        serverTimestampFields: const ['rejectedAt'],
+      ),
+      rest.writeDocument(
+        'wallets/$uid',
+        {
+          'balance': balance + amount,
+          'winnings': winnings + winUsed,
+        },
+        serverTimestampFields: const ['updatedAt'],
+      ),
+    ]).timeout(const Duration(seconds: 15));
+    await _loadWebWithdrawals();
+    showMsg('Reject ho gayi, coins wapas ho gaye');
   }
 
   Future<void> approveRequest(
@@ -211,7 +397,130 @@ class _AdminWithdrawalsScreenState extends State<AdminWithdrawalsScreen> {
         ),
         backgroundColor: Colors.red,
       ),
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: kIsWeb
+          ? (_webLoading && _webWithdrawals.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : RefreshIndicator(
+                  onRefresh: _loadWebWithdrawals,
+                  child: _webWithdrawals.isEmpty
+                      ? ListView(
+                          children: const [
+                            SizedBox(height: 180),
+                            Center(
+                              child: Text('Koi withdrawal request nahi hai'),
+                            ),
+                          ],
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: _webWithdrawals.length,
+                          itemBuilder: (context, index) {
+                            final row = _webWithdrawals[index];
+                            final rest = FirestoreRestService();
+                            final d = rest.decodeFields(
+                              Map<String, dynamic>.from(
+                                row['fields'] as Map,
+                              ),
+                            );
+                            final amount =
+                                ((d['amount'] ?? 0) as num).toInt();
+                            final method =
+                                (d['method'] ?? 'upi').toString();
+                            final upiId =
+                                (d['upiId'] ?? '').toString();
+                            final status =
+                                (d['status'] ?? 'pending').toString();
+                            final email =
+                                (d['email'] ?? '').toString();
+                            final redeemCode =
+                                (d['redeemCode'] ?? '').toString();
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '₹$amount • ${method == 'redeem' ? 'Play Code' : 'UPI'}',
+                                      style: const TextStyle(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Player: $email',
+                                      style: const TextStyle(
+                                        color: Colors.grey,
+                                      ),
+                                    ),
+                                    if (method == 'upi')
+                                      Text(
+                                        'UPI ID: $upiId',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    if (status == 'approved' &&
+                                        redeemCode.isNotEmpty)
+                                      Text(
+                                        'Sent Code: $redeemCode',
+                                        style: const TextStyle(
+                                          color: Colors.green,
+                                        ),
+                                      ),
+                                    if (status == 'pending') ...[
+                                      const SizedBox(height: 10),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: OutlinedButton(
+                                              onPressed: () =>
+                                                  rejectWebRequest(
+                                                context,
+                                                row,
+                                              ),
+                                              style:
+                                                  OutlinedButton.styleFrom(
+                                                foregroundColor: Colors.red,
+                                              ),
+                                              child: const Text(
+                                                'Reject & Refund',
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: ElevatedButton(
+                                              onPressed: () =>
+                                                  approveWebRequest(
+                                                context,
+                                                row,
+                                              ),
+                                              style:
+                                                  ElevatedButton.styleFrom(
+                                                backgroundColor: Colors.green,
+                                                foregroundColor: Colors.white,
+                                              ),
+                                              child: Text(
+                                                method == 'redeem'
+                                                    ? 'Send Code'
+                                                    : 'Mark Paid',
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ))
+          : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: _withdrawalsStream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {

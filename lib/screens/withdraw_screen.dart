@@ -1,6 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
+
+import '../services/firestore_rest_service.dart';
 
 class WithdrawScreen extends StatefulWidget {
   const WithdrawScreen({super.key});
@@ -54,6 +58,53 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
     setState(() => isSubmitting = true);
 
     try {
+      if (kIsWeb) {
+        final rest = FirestoreRestService();
+        final wallet = await rest
+            .getDocument('wallets/$uid')
+            .timeout(const Duration(seconds: 12));
+        final walletFields = wallet == null
+            ? <String, dynamic>{}
+            : rest.decodeFields(
+                Map<String, dynamic>.from(wallet['fields'] as Map),
+              );
+        final balance =
+            ((walletFields['balance'] ?? 0) as num).toInt();
+        final winnings =
+            ((walletFields['winnings'] ?? 0) as num).toInt();
+        final allowed = winnings < balance ? winnings : balance;
+        if (amount > allowed) {
+          throw Exception('Itne winning coins nahi hain');
+        }
+        final id = const Uuid().v4();
+        await rest.commitWrites([
+          rest.writeDocument(
+            'wallets/$uid',
+            {
+              'balance': balance - amount,
+              'winnings': winnings - amount,
+              'lastWithdraw': id,
+            },
+            serverTimestampFields: const ['updatedAt'],
+          ),
+          rest.writeDocument(
+            'withdraw_requests/$id',
+            {
+              'uid': uid,
+              'email': email,
+              'amount': amount,
+              'winningsUsed': amount,
+              'method': method,
+              'upiId': method == 'upi'
+                  ? upiId
+                  : 'Google Play Redeem Code',
+              'redeemCode': '',
+              'status': 'pending',
+            },
+            serverTimestampFields: const ['createdAt'],
+          ),
+        ]).timeout(const Duration(seconds: 15));
+      } else {
       final db = FirebaseFirestore.instance;
       final reqRef = db.collection('withdraw_requests').doc();
       final walletRef = db.collection('wallets').doc(uid);
@@ -87,6 +138,7 @@ class _WithdrawScreenState extends State<WithdrawScreen> {
           'createdAt': FieldValue.serverTimestamp(),
         });
       });
+      }
 
       if (mounted) {
         showMsg('Withdrawal request lag gayi! Coins kat gaye hain.');

@@ -1,7 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../services/firestore_rest_service.dart';
 import '../services/notification_service.dart';
 import 'add_coins_screen.dart';
 import 'team_screen.dart';
@@ -41,6 +43,56 @@ Future<List<Map<String, String>>> loadTeammates(
 ) async {
   final db = FirebaseFirestore.instance;
   final out = <Map<String, String>>[];
+
+  if (kIsWeb) {
+    try {
+      final rest = FirestoreRestService();
+      final t = await rest.getDocument('teams/$uid');
+      final games = t == null
+          ? null
+          : rest.decodeFields(
+              Map<String, dynamic>.from(t['fields'] as Map),
+            )['games'];
+      final g = games is Map ? games[game] : null;
+      if (g is Map) {
+        if (need == 1) {
+          final p = _person(g['duo']);
+          if (p != null) out.add(p);
+        } else {
+          final squad = g['squad'];
+          if (squad is List) {
+            for (final member in squad) {
+              final p = _person(member);
+              if (p != null) out.add(p);
+            }
+          }
+        }
+      }
+      if (out.length >= need) return out.take(need).toList();
+      out.clear();
+
+      final p = await rest.getDocument('profiles/$uid');
+      final profile = p == null
+          ? null
+          : rest.decodeFields(Map<String, dynamic>.from(p['fields'] as Map));
+      if (need == 1) {
+        final teammate = _person(profile?['duoTeammate']);
+        if (teammate != null) out.add(teammate);
+      } else {
+        final squad = profile?['squad'];
+        final members = squad is Map ? squad['members'] : null;
+        if (members is List) {
+          for (final member in members) {
+            final teammate = _person(member);
+            if (teammate != null) out.add(teammate);
+          }
+        }
+      }
+      return out.length >= need ? out.take(need).toList() : [];
+    } catch (error) {
+      throw Exception('Team info load failed: $error');
+    }
+  }
 
   try {
     final t = await db.collection('teams').doc(uid).get();
@@ -90,12 +142,19 @@ Future<void> joinWithName(
   BuildContext context,
   QueryDocumentSnapshot doc,
 ) async {
+  await joinTournamentData(context, doc.id, doc.data() as Map<String, dynamic>);
+}
+
+Future<void> joinTournamentData(
+  BuildContext context,
+  String tournamentId,
+  Map<String, dynamic> data,
+) async {
   final messenger = ScaffoldMessenger.of(context);
   final navigator = Navigator.of(context);
   final uid = FirebaseAuth.instance.currentUser?.uid;
   if (uid == null) return;
 
-  final data = doc.data() as Map<String, dynamic>;
   final status = (data['status'] ?? 'upcoming').toString();
   final players = List<String>.from(data['players'] ?? []);
   final maxPlayers = data['maxPlayers'] ?? 0;
@@ -142,7 +201,9 @@ Future<void> joinWithName(
     final left = maxPlayers - players.length;
     messenger.showSnackBar(
       SnackBar(
-        content: Text('Is team ke liye $teamSize spots chahiye, sirf $left bachi hain'),
+        content: Text(
+          'Is team ke liye $teamSize spots chahiye, sirf $left bachi hain',
+        ),
       ),
     );
     return;
@@ -152,7 +213,16 @@ Future<void> joinWithName(
   var teammates = <Map<String, String>>[];
 
   if (needMates > 0) {
-    teammates = await loadTeammates(uid, gameName, needMates);
+    try {
+      teammates = await loadTeammates(uid, gameName, needMates);
+    } catch (error) {
+      if (context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Team details load nahi hue: $error')),
+        );
+      }
+      return;
+    }
     if (!context.mounted) return;
 
     if (teammates.length < needMates) {
@@ -194,9 +264,29 @@ Future<void> joinWithName(
   int balance = 0;
   if (isPaid) {
     try {
-      final w = await walletRef.get();
-      balance = ((w.data()?['balance'] ?? 0) as num).toInt();
-    } catch (_) {}
+      if (kIsWeb) {
+        final rest = FirestoreRestService();
+        final wallet = await rest.getDocument('wallets/$uid');
+        final fields = wallet == null
+            ? <String, dynamic>{}
+            : rest.decodeFields(
+                Map<String, dynamic>.from(wallet['fields'] as Map),
+              );
+        balance = ((fields['balance'] ?? 0) as num).toInt();
+      } else {
+        final w = await walletRef.get();
+        balance = ((w.data()?['balance'] ?? 0) as num).toInt();
+      }
+    } catch (error) {
+      if (kIsWeb) {
+        if (context.mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Wallet load nahi hua: $error')),
+          );
+        }
+        return;
+      }
+    }
 
     if (!context.mounted) return;
 
@@ -235,9 +325,28 @@ Future<void> joinWithName(
 
   Map<String, dynamic> profile = {};
   try {
-    final profileDoc = await profileRef.get();
-    profile = profileDoc.data() ?? {};
-  } catch (_) {}
+    if (kIsWeb) {
+      final rest = FirestoreRestService();
+      final profileDoc = await rest.getDocument('profiles/$uid');
+      profile = profileDoc == null
+          ? <String, dynamic>{}
+          : rest.decodeFields(
+              Map<String, dynamic>.from(profileDoc['fields'] as Map),
+            );
+    } else {
+      final profileDoc = await profileRef.get();
+      profile = profileDoc.data() ?? {};
+    }
+  } catch (error) {
+    if (kIsWeb) {
+      if (context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Profile load nahi hua: $error')),
+        );
+      }
+      return;
+    }
+  }
 
   final gamesRaw = profile['games'];
   final games = gamesRaw is Map
@@ -400,18 +509,18 @@ Future<void> joinWithName(
       batch.update(walletRef, {
         'balance': FieldValue.increment(-totalFee),
         'updatedAt': FieldValue.serverTimestamp(),
-        'lastJoin': doc.id,
+        'lastJoin': tournamentId,
       });
 
       final shortName = tournamentName.length > 60
           ? tournamentName.substring(0, 60)
           : tournamentName;
       batch.set(
-        db.collection('wallet_transactions').doc('join_${doc.id}_$uid'),
+        db.collection('wallet_transactions').doc('join_${tournamentId}_$uid'),
         {
           'uid': uid,
           'type': 'join',
-          'tournamentId': doc.id,
+          'tournamentId': tournamentId,
           'tournamentName': shortName,
           'amount': totalFee,
           'createdAt': FieldValue.serverTimestamp(),
@@ -424,11 +533,10 @@ Future<void> joinWithName(
       uid,
       for (var i = 1; i <= needMates; i++) '${uid}_m$i',
     ];
-    batch.update(doc.reference, {
-      'players': FieldValue.arrayUnion(teamIds),
-    });
+    final tournamentRef = db.collection('tournaments').doc(tournamentId);
+    batch.update(tournamentRef, {'players': FieldValue.arrayUnion(teamIds)});
 
-    batch.set(doc.reference.collection('entries').doc(uid), {
+    batch.set(tournamentRef.collection('entries').doc(uid), {
       'uid': uid,
       'inGameName': inGameName,
       // Sirf teammates ke naam (entries sabko dikhti hain), UID/WhatsApp nahi
@@ -450,9 +558,11 @@ Future<void> joinWithName(
     }
 
     await batch.commit();
-    NotificationService.subscribeToTournament(doc.id);
+    NotificationService.subscribeToTournament(tournamentId);
 
-    final base = isPaid ? 'Join ho gaya! $totalFee coins kate.' : 'Join ho gaya!';
+    final base = isPaid
+        ? 'Join ho gaya! $totalFee coins kate.'
+        : 'Join ho gaya!';
     messenger.showSnackBar(
       SnackBar(
         content: Text(
