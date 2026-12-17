@@ -2040,7 +2040,9 @@ WHATSAPP 9026946281`;
                 if (hostedCfg && hostedCfg.apiKey && hostedCfg.projectId) cfg = hostedCfg;
                 const app = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(cfg);
                 fb.auth = authMod.getAuth(app);
-                fb.db = fsMod.getFirestore(app);
+                fb.db = fsMod.initializeFirestore(app, {
+                    experimentalAutoDetectLongPolling: true
+                });
                 fb.projectId = app.options.projectId || cfg.projectId;
                 fb.authMod = authMod;
                 fb.fsMod = fsMod;
