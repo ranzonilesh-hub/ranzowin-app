@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../services/firestore_rest_service.dart';
 import '../services/notification_service.dart';
 import '../services/registration_coordinator.dart';
+import '../widgets/app_update_gate.dart';
 import 'admin_create_tournament_screen.dart';
 import 'ban_gate.dart';
 import 'player_home_screen.dart';
@@ -49,10 +50,7 @@ class _RoleGateState extends State<RoleGate> {
           .commitWrites([
             rest.writeDocument(
               'users/${widget.user.uid}',
-              {
-                'email': widget.user.email ?? '',
-                'role': 'player',
-              },
+              {'email': widget.user.email ?? '', 'role': 'player'},
               serverTimestampFields: const ['createdAt'],
             ),
           ])
@@ -103,12 +101,10 @@ class _RoleGateState extends State<RoleGate> {
           );
         }
 
-        if (snapshot.data == 'admin') {
-          return const AdminCreateTournamentScreen();
-        }
-
-        // Player: pehle ban check, phir normal home
-        return const BanGate(child: PlayerHomeScreen());
+        final home = snapshot.data == 'admin'
+            ? const AdminCreateTournamentScreen()
+            : const BanGate(child: PlayerHomeScreen());
+        return AppUpdateGate(child: home);
       },
     );
   }

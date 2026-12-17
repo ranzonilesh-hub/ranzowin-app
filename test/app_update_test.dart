@@ -5,8 +5,20 @@ import 'package:arena_app/services/app_update_service.dart';
 
 void main() {
   test('app version and build match the next release', () {
-    expect(kAppVersion, '1.0.19');
-    expect(kAppBuildNumber, 20);
+    expect(kAppVersion, '1.0.20');
+    expect(kAppBuildNumber, 21);
+  });
+
+  test('configured build 21 updates the currently shipped build 20', () {
+    final update = AppUpdateConfig.fromMap({
+      'latestBuild': 21,
+      'latestVersion': '1.0.20',
+      'forceUpdate': true,
+    });
+
+    expect(update.isUpdateAvailable(20), isTrue);
+    expect(update.isForceRequired(20), isTrue);
+    expect(update.isUpdateAvailable(kAppBuildNumber), isFalse);
   });
 
   group('AppUpdateConfig', () {
