@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../app_version.dart';
+const _androidApkUrl =
+    'https://github.com/ranzonilesh-hub/ranzowin-app/releases/latest/download/Ranzowin-Android.apk';
 
 class DownloadScreen extends StatelessWidget {
   const DownloadScreen({super.key});
 
   Future<void> _download(BuildContext context) async {
-    final uri = Uri.parse(kDefaultDownloadUrl);
+    final uri = Uri.parse(_androidApkUrl);
     try {
       final launched = await launchUrl(
         uri,
