@@ -1448,6 +1448,10 @@ WHATSAPP 9026946281`;
         let tournamentLastDoc = null;
         let tournamentHasMore = false;
         let tournamentLoadingMore = false;
+        let tournamentRestDocs = [];
+        let tournamentRestTimer = null;
+        let tournamentRestStop = null;
+        let tournamentRestErrorShown = false;
         let walletTxLiveDocs = [];
         let walletTxOlderDocs = [];
         let walletTxLastDoc = null;
@@ -1860,9 +1864,11 @@ WHATSAPP 9026946281`;
                 typeof p === "string" ? { uid: p, ign: p } : p
             );
             const st0 = d.dateTime || d.startAt || d.startTime;
-            const timeVal = st0 && st0.toDate
+            const timeVal = st0 && typeof st0.toDate === "function"
                 ? st0.toDate().toLocaleString()
-                : (d.timeLabel || d.schedule || d.matchTime || normalizedStatus);
+                : (st0 instanceof Date
+                    ? st0.toLocaleString()
+                    : (d.timeLabel || d.schedule || d.matchTime || normalizedStatus));
             return {
                 id: docSnap.id,
                 title: d.title || d.name || d.matchTitle || "RANZOWIN Lobby",
@@ -1886,7 +1892,10 @@ WHATSAPP 9026946281`;
         }
 
         function rebuildTournaments() {
-            const merged = mergePagedDocs(tournamentLiveDocs, tournamentOlderDocs);
+            const merged = mergePagedDocs(
+                [...tournamentRestDocs, ...tournamentLiveDocs],
+                tournamentOlderDocs
+            );
             state.matches = merged.map(mapTournamentDoc);
             if (activeScreen === "matches") renderMatches();
             if (adminUnlocked) refreshMgMatches();
@@ -1897,11 +1906,80 @@ WHATSAPP 9026946281`;
                 try { fb.tournamentUnsub(); } catch (e) {}
                 fb.tournamentUnsub = null;
             }
+            if (tournamentRestStop) tournamentRestStop();
+            tournamentRestStop = null;
             tournamentLiveDocs = [];
             tournamentOlderDocs = [];
+            tournamentRestDocs = [];
             tournamentLastDoc = null;
             tournamentHasMore = false;
             tournamentLoadingMore = false;
+            tournamentRestErrorShown = false;
+        }
+
+        function startTournamentRestSync() {
+            if (tournamentRestTimer) return;
+            let active = true;
+            let loading = false;
+            const refresh = async () => {
+                const user = fb.auth && fb.auth.currentUser;
+                if (!active || loading || !fb.ready || !user || !fb.projectId) return;
+                loading = true;
+                try {
+                    const token = await user.getIdToken();
+                    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fb.projectId)}/databases/(default)/documents:runQuery`;
+                    const response = await fetch(url, {
+                        method: "POST",
+                        headers: {
+                            Authorization: `Bearer ${token}`,
+                            "Content-Type": "application/json",
+                            Accept: "application/json"
+                        },
+                        body: JSON.stringify({
+                            structuredQuery: {
+                                from: [{ collectionId: "tournaments" }],
+                                orderBy: [{ field: { fieldPath: "createdAt" }, direction: "DESCENDING" }],
+                                limit: MATCH_PAGE_SIZE
+                            }
+                        }),
+                        cache: "no-store"
+                    });
+                    if (!response.ok) {
+                        throw new Error(`Tournament read failed (${response.status})`);
+                    }
+                    const rows = await response.json();
+                    const queryError = Array.isArray(rows) && rows.find((row) => row.error);
+                    if (queryError) throw new Error(queryError.error.message || "Tournament query failed");
+                    if (!Array.isArray(rows)) throw new Error("Tournament query returned an invalid response");
+                    if (!active) return;
+                    tournamentRestDocs = rows.filter((row) => row.document).map((row) => {
+                        const document = row.document;
+                        const id = document.name.split("/").pop();
+                        const data = decodeRestFields(document.fields || {});
+                        return { id, data: () => data };
+                    });
+                    tournamentRestErrorShown = false;
+                    rebuildTournaments();
+                } catch (error) {
+                    console.error("Tournament REST sync failed", error);
+                    if (active && !tournamentRestErrorShown) {
+                        showToast("Tournament list could not be loaded", "error");
+                        tournamentRestErrorShown = true;
+                    }
+                } finally {
+                    loading = false;
+                }
+            };
+            const stop = () => {
+                active = false;
+                if (tournamentRestTimer) {
+                    clearInterval(tournamentRestTimer);
+                    tournamentRestTimer = null;
+                }
+            };
+            tournamentRestStop = stop;
+            refresh();
+            tournamentRestTimer = setInterval(refresh, 15000);
         }
 
         function syncTournamentListener() {
@@ -1919,13 +1997,23 @@ WHATSAPP 9026946281`;
                 limit(MATCH_PAGE_SIZE)
             );
             fb.tournamentUnsub = onSnapshot(qTournaments, (snap) => {
+                if (snap.metadata && snap.metadata.fromCache) {
+                    startTournamentRestSync();
+                } else if (tournamentRestStop) {
+                    tournamentRestStop();
+                    tournamentRestStop = null;
+                    tournamentRestDocs = [];
+                }
                 tournamentLiveDocs = snap.docs;
                 if (tournamentOlderDocs.length === 0) {
                     tournamentLastDoc = snap.docs.length ? snap.docs[snap.docs.length - 1] : null;
                     tournamentHasMore = snap.size === MATCH_PAGE_SIZE;
                 }
                 rebuildTournaments();
-            }, () => showToast("Tournament list could not be loaded", "error"));
+            }, (error) => {
+                console.warn("Tournament realtime listener failed; using REST sync", error);
+                startTournamentRestSync();
+            });
         }
 
         async function loadMoreTournaments() {
@@ -2120,6 +2208,7 @@ WHATSAPP 9026946281`;
             if (Object.prototype.hasOwnProperty.call(value, "integerValue")) return Number(value.integerValue);
             if (Object.prototype.hasOwnProperty.call(value, "doubleValue")) return value.doubleValue;
             if (Object.prototype.hasOwnProperty.call(value, "booleanValue")) return value.booleanValue;
+            if (Object.prototype.hasOwnProperty.call(value, "timestampValue")) return new Date(value.timestampValue);
             if (value.mapValue) return decodeRestFields(value.mapValue.fields || {});
             if (value.arrayValue) return (value.arrayValue.values || []).map(decodeRestValue);
             return null;
