@@ -108,12 +108,14 @@ class AuthGate extends StatefulWidget {
 }
 
 class _AuthGateState extends State<AuthGate> {
+  late final Stream<User?> _authChanges;
   Timer? _authFallbackTimer;
   bool _authTimedOut = false;
 
   @override
   void initState() {
     super.initState();
+    _authChanges = FirebaseAuth.instance.authStateChanges();
     _authFallbackTimer = Timer(const Duration(seconds: 6), () {
       if (mounted) setState(() => _authTimedOut = true);
     });
@@ -128,8 +130,11 @@ class _AuthGateState extends State<AuthGate> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
-      stream: FirebaseAuth.instance.authStateChanges(),
+      stream: _authChanges,
       builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.waiting) {
+          _authFallbackTimer?.cancel();
+        }
         if (snapshot.connectionState == ConnectionState.waiting) {
           if (_authTimedOut) {
             return const LoginScreen();
