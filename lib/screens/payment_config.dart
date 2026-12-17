@@ -1,3 +1,36 @@
+class PaymentSettings {
+  final String upiId;
+  final String payeeName;
+  final String qrImageUrl;
+
+  const PaymentSettings({
+    required this.upiId,
+    required this.payeeName,
+    required this.qrImageUrl,
+  });
+
+  static const defaults = PaymentSettings(
+    upiId: PaymentConfig.upiId,
+    payeeName: PaymentConfig.payeeName,
+    qrImageUrl: '',
+  );
+
+  factory PaymentSettings.fromMap(Map<String, dynamic>? data) {
+    final map = data ?? const <String, dynamic>{};
+    final upiId = (map['upiId'] ?? '').toString().trim();
+    final payeeName = (map['payeeName'] ?? '').toString().trim();
+    final qrImageUrl = (map['qrImageUrl'] ?? map['qrUrl'] ?? '')
+        .toString()
+        .trim();
+
+    return PaymentSettings(
+      upiId: upiId.isEmpty ? defaults.upiId : upiId,
+      payeeName: payeeName.isEmpty ? defaults.payeeName : payeeName,
+      qrImageUrl: qrImageUrl,
+    );
+  }
+}
+
 class PaymentConfig {
   static const String upiId = 'nileshmaurya1m-1@oksbi';
   static const String payeeName =

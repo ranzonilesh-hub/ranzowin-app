@@ -891,11 +891,11 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="text-[11px] text-slate-400">Latest Version</label>
-                            <input id="adminAppVersionInput" type="text" placeholder="1.0.15" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
+                            <input id="adminAppVersionInput" type="text" placeholder="1.0.16" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
                         </div>
                         <div>
                             <label class="text-[11px] text-slate-400">Latest Build #</label>
-                            <input id="adminAppBuildInput" type="number" min="1" placeholder="16" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
+                            <input id="adminAppBuildInput" type="number" min="1" placeholder="17" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
                         </div>
                         <div>
                             <label class="text-[11px] text-slate-400">Min Supported Build</label>
@@ -1986,8 +1986,9 @@ WHATSAPP 9026946281`;
                 const unsubPay = onSnapshot(doc(fb.db, "config", "payment"), (snap) => {
                     if (snap.exists()) {
                         const d = snap.data() || {};
-                        if (d.upiId) state.config.upiId = d.upiId;
-                        if (d.qrImageUrl || d.qrUrl) state.config.qrImageUrl = d.qrImageUrl || d.qrUrl;
+                        if (typeof d.upiId === "string" && d.upiId.trim()) state.config.upiId = d.upiId;
+                        if (typeof d.qrImageUrl === "string") state.config.qrImageUrl = d.qrImageUrl;
+                        else if (typeof d.qrUrl === "string") state.config.qrImageUrl = d.qrUrl;
                         saveState();
                         if (activeScreen === "wallet") renderWallet();
                     }
@@ -3251,8 +3252,8 @@ WHATSAPP 9026946281`;
             const uEl = document.getElementById("adminAppUpdateUrlInput");
             const fEl = document.getElementById("adminAppForceUpdateCheck");
             if (!vEl || !bEl) return;
-            vEl.value = vEl.value || "1.0.15";
-            bEl.value = bEl.value || "16";
+            vEl.value = vEl.value || "1.0.16";
+            bEl.value = bEl.value || "17";
             mbEl.value = mbEl.value || "0";
             tEl.value = tEl.value || "New App Update Available!";
             mEl.value = mEl.value || "RANZOWIN ka naya version aa gaya hai. Behtar speed aur naye features ke liye abhi update karein.";
@@ -3282,7 +3283,7 @@ WHATSAPP 9026946281`;
             const downloadUrl = (document.getElementById("adminAppUpdateUrlInput").value || "").trim() || "https://ranzowin.web.app/download.html";
             const forceUpdate = Boolean(document.getElementById("adminAppForceUpdateCheck").checked);
 
-            if (!latestVersion) { showToast("Latest version daalo (e.g. 1.0.15)", "error"); return; }
+            if (!latestVersion) { showToast("Latest version daalo (e.g. 1.0.16)", "error"); return; }
             if (!latestBuild || latestBuild < 1) { showToast("Latest build number 1 ya usse bada hona chahiye", "error"); return; }
             if (!/^https?:\/\//i.test(downloadUrl)) { showToast("Valid download URL daalo (https://...)", "error"); return; }
             if (!fb.ready || !fb.fsMod || !fb.currentUser) { showToast("Admin cloud login zaroori hai", "error"); return; }
@@ -3306,23 +3307,30 @@ WHATSAPP 9026946281`;
         }
 
         function saveAdminEconomyConfig() {
-            state.config.joiningBonus = Math.max(0, Number(document.getElementById("adminJoiningBonusInput").value || 0));
-            state.config.referralPercent = Math.max(0, Number(document.getElementById("adminReferralPercentInput").value || 0));
-            state.config.upiId = (document.getElementById("adminUpiIdInput").value || "ranzowin@upi").trim();
-            state.config.qrImageUrl = (document.getElementById("adminQrUrlInput").value || "").trim();
-            state.config.depositBonusEnabled = document.getElementById("adminDepositBonusCheck").checked;
-            saveState();
-            renderAll();
-
-            if (fb.ready && fb.fsMod && fb.currentUser) {
+            return adminRun(async () => {
+                const joiningBonus = Math.max(0, Number(document.getElementById("adminJoiningBonusInput").value || 0));
+                const referralPercent = Math.max(0, Number(document.getElementById("adminReferralPercentInput").value || 0));
+                const upiId = (document.getElementById("adminUpiIdInput").value || "").trim();
+                const qrImageUrl = (document.getElementById("adminQrUrlInput").value || "").trim();
+                const depositBonusEnabled = document.getElementById("adminDepositBonusCheck").checked;
+                if (!upiId) throw new Error("UPI ID daalo");
+                if (qrImageUrl && !/^https:\/\//i.test(qrImageUrl)) {
+                    throw new Error("QR image ke liye valid HTTPS URL daalo");
+                }
                 const { doc, setDoc, serverTimestamp } = fb.fsMod;
-                setDoc(doc(fb.db, "config", "payment"), {
-                    upiId: state.config.upiId,
-                    qrImageUrl: state.config.qrImageUrl,
+                await setDoc(doc(fb.db, "config", "payment"), {
+                    upiId,
+                    qrImageUrl,
                     updatedAt: serverTimestamp()
-                }, { merge: true }).catch(() => {});
-            }
-            showToast("Economy, UPI & QR settings saved!", "success");
+                }, { merge: true });
+                state.config.joiningBonus = joiningBonus;
+                state.config.referralPercent = referralPercent;
+                state.config.upiId = upiId;
+                state.config.qrImageUrl = qrImageUrl;
+                state.config.depositBonusEnabled = depositBonusEnabled;
+                saveState();
+                renderAll();
+            }, "Economy, UPI & QR settings saved!");
         }
 
         function approveDeposit(id) {
@@ -3826,17 +3834,31 @@ WHATSAPP 9026946281`;
             if (!rows.length) { showToast("Abhi koi entry nahi hai", "error"); return; }
             if (!confirm("Results save karke match COMPLETED mark karna hai?")) return;
             return adminRun(async () => {
-                const { doc, writeBatch } = fb.fsMod;
+                const { doc, writeBatch, increment, serverTimestamp } = fb.fsMod;
                 const b = writeBatch(fb.db);
                 const num = (r, c) => parseInt(r.querySelector(c).value || "0", 10);
+                let count = 0;
                 rows.forEach((r) => {
                     const uid = r.dataset.uid, pos = num(r, ".mg-pos"), kills = num(r, ".mg-kills"), prize = num(r, ".mg-prize");
-                    if ([pos, kills, prize].some((n) => isNaN(n) || n < 0) || prize > 1000000) throw new Error("Rank, kills ya prize galat hai");
+                    if (!r.querySelector(".mg-pos").value.trim()) return;
+                    if (isNaN(pos) || pos < 1 || [kills, prize].some((n) => isNaN(n) || n < 0) || prize > 1000000) throw new Error("Rank, kills ya prize galat hai");
                     const e = mgEntries.find((x) => x.id === uid);
                     const upd = { position: pos, kills };
                     if (!(e && e.prizePaid)) upd.prizeCoins = prize;
+                    if (!(e && e.leaderboardAggregated)) {
+                        upd.leaderboardAggregated = true;
+                        b.set(doc(fb.db, "leaderboards", uid), {
+                            matches: increment(1),
+                            wins: increment(pos === 1 ? 1 : 0),
+                            kills: increment(kills),
+                            name: String(e && e.inGameName || uid),
+                            updatedAt: serverTimestamp()
+                        }, { merge: true });
+                    }
                     b.update(doc(fb.db, "tournaments", id, "entries", uid), upd);
+                    count++;
                 });
+                if (!count) throw new Error("Kam se kam ek player ka Rank likho");
                 b.update(doc(fb.db, "tournaments", id), { status: "completed" });
                 await b.commit();
             }, "Results save ho gaye, match completed").then(loadMgMatch);
@@ -3966,18 +3988,19 @@ WHATSAPP 9026946281`;
         }
 
         function saveAdminPolicies() {
-            state.config.terms = document.getElementById("adminTermsInput").value.trim() || DEFAULT_TERMS;
-            state.config.privacy = document.getElementById("adminPrivacyInput").value.trim() || DEFAULT_PRIVACY;
-            saveState();
-            if (fb.ready && fb.fsMod && fb.currentUser) {
+            const terms = document.getElementById("adminTermsInput").value.trim() || DEFAULT_TERMS;
+            const privacy = document.getElementById("adminPrivacyInput").value.trim() || DEFAULT_PRIVACY;
+            return adminRun(async () => {
                 const { doc, setDoc, serverTimestamp } = fb.fsMod;
-                setDoc(doc(fb.db, "config", "legal"), {
-                    terms: state.config.terms,
-                    privacy: state.config.privacy,
+                await setDoc(doc(fb.db, "config", "legal"), {
+                    terms,
+                    privacy,
                     updatedAt: serverTimestamp()
-                }, { merge: true }).catch(() => {});
-            }
-            showToast("Terms & Privacy Policy saved!", "success");
+                }, { merge: true });
+                state.config.terms = terms;
+                state.config.privacy = privacy;
+                saveState();
+            }, "Terms & Privacy Policy saved!");
         }
 
         async function resolvePlayerReport(repId, action) {

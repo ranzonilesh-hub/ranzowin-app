@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+
+import '../services/firestore_rest_service.dart';
 
 class LegalTexts {
   // YAHAN APNA EMAIL YA WHATSAPP NUMBER LIKHO
@@ -121,44 +124,106 @@ For any question, use the Support option in the app.
 ''';
 }
 
-class InfoPage extends StatelessWidget {
+class InfoPage extends StatefulWidget {
   final String title;
   final String body;
 
   const InfoPage({super.key, required this.title, required this.body});
 
   @override
+  State<InfoPage> createState() => _InfoPageState();
+}
+
+class _InfoPageState extends State<InfoPage> {
+  Timer? _refreshTimer;
+  String? _terms;
+  String? _privacy;
+  bool _isSyncing = false;
+  String? _syncError;
+
+  bool get _isLegalPage =>
+      widget.title == 'Privacy Policy' || widget.title == 'Terms & Conditions';
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isLegalPage) {
+      _loadLegalTexts();
+      _refreshTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => _loadLegalTexts(),
+      );
+    }
+  }
+
+  Future<void> _loadLegalTexts() async {
+    if (_isSyncing) return;
+    _isSyncing = true;
+    try {
+      final rest = FirestoreRestService();
+      final document = await rest
+          .getPublicDocument('config/legal')
+          .timeout(const Duration(seconds: 12));
+      final rawFields = document?['fields'];
+      final fields = rawFields is Map
+          ? rest.decodeFields(Map<String, dynamic>.from(rawFields))
+          : const <String, dynamic>{};
+      if (!mounted) return;
+      setState(() {
+        _terms = fields['terms'] is String ? fields['terms'] as String : null;
+        _privacy = fields['privacy'] is String
+            ? fields['privacy'] as String
+            : null;
+        _syncError = null;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _syncError = error.toString());
+    } finally {
+      _isSyncing = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final body = widget.title == 'Privacy Policy'
+        ? _privacy ?? widget.body
+        : widget.title == 'Terms & Conditions'
+        ? _terms ?? widget.body
+        : widget.body;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        title: Text(
+          widget.title,
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
         backgroundColor: Colors.red,
       ),
-      body: FutureBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        future: (title == 'Privacy Policy' || title == 'Terms & Conditions')
-            ? FirebaseFirestore.instance
-                .collection('config')
-                .doc('legal')
-                .get()
-            : null,
-        builder: (context, snapshot) {
-          var shown = body;
-          if (snapshot.data?.exists == true) {
-            final data = snapshot.data!.data();
-            if (title == 'Privacy Policy') {
-              shown = (data?['privacy'] ?? body).toString();
-            } else if (title == 'Terms & Conditions') {
-              shown = (data?['terms'] ?? body).toString();
-            }
-          }
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: SelectableText(
-              shown.trim(),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_syncError != null) ...[
+              TextButton.icon(
+                onPressed: _isSyncing ? null : _loadLegalTexts,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Policy update sync nahi hui. Retry karein.'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            SelectableText(
+              body.trim(),
               style: const TextStyle(fontSize: 15, height: 1.5),
             ),
-          );
-        },
+          ],
+        ),
       ),
     );
   }

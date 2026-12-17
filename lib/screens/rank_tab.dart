@@ -12,12 +12,6 @@ class _PlayerStat {
   _PlayerStat(this.uid);
 }
 
-// Rank ka result phone mein yaad rakhta hai, taaki baar baar reads na lagein
-class _RankCache {
-  static List<_PlayerStat>? data;
-  static DateTime? at;
-}
-
 class RankTab extends StatefulWidget {
   const RankTab({super.key});
 
@@ -26,59 +20,24 @@ class RankTab extends StatefulWidget {
 }
 
 class _RankTabState extends State<RankTab> {
-  late Future<List<_PlayerStat>> future;
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _leaderboardStream;
 
   @override
   void initState() {
     super.initState();
-    future = load();
-  }
-
-  Future<List<_PlayerStat>> load({
-    Duration maxAge = const Duration(minutes: 10),
-  }) async {
-    // Naya result mojood ho to wahi do, database mat padho
-    final cached = _RankCache.data;
-    final cachedAt = _RankCache.at;
-    if (cached != null &&
-        cachedAt != null &&
-        DateTime.now().difference(cachedAt) < maxAge) {
-      return cached;
-    }
-
-    final snap = await FirebaseFirestore.instance
+    _leaderboardStream = FirebaseFirestore.instance
         .collection('leaderboards')
         .orderBy('wins', descending: true)
         .limit(100)
-        .get();
-
-    final list = snap.docs.map((d) {
-      final data = d.data();
-      final stat = _PlayerStat(d.id);
-      stat.name = (data['name'] ?? 'Player').toString();
-      stat.matches = ((data['matches'] ?? 0) as num).toInt();
-      stat.wins = ((data['wins'] ?? 0) as num).toInt();
-      stat.kills = ((data['kills'] ?? 0) as num).toInt();
-      return stat;
-    }).toList();
-    list.sort((a, b) {
-      if (b.wins != a.wins) return b.wins.compareTo(a.wins);
-      if (b.kills != a.kills) return b.kills.compareTo(a.kills);
-      return a.matches.compareTo(b.matches);
-    });
-
-    final top = list.take(10).toList();
-    _RankCache.data = top;
-    _RankCache.at = DateTime.now();
-    return top;
+        .snapshots();
   }
 
   Future<void> refresh() async {
-    // Pull-to-refresh: result 2 minute se purana ho tabhi naya padho
-    setState(() => future = load(maxAge: const Duration(minutes: 2)));
-    try {
-      await future;
-    } catch (_) {}
+    await FirebaseFirestore.instance
+        .collection('leaderboards')
+        .orderBy('wins', descending: true)
+        .limit(100)
+        .get(const GetOptions(source: Source.server));
   }
 
   String rankLabel(int rank) {
@@ -100,29 +59,41 @@ class _RankTabState extends State<RankTab> {
         ),
         backgroundColor: Colors.red,
       ),
-      body: FutureBuilder<List<_PlayerStat>>(
-        future: future,
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: _leaderboardStream,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
           if (snapshot.hasError) {
             return Center(
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Text(
-                  'Rank load nahi hua: ${snapshot.error}\n\n'
-                  'Firestore rules mein entries wali line lagi hai ya nahi, check karo.',
+                  'Rank load nahi hua: ${snapshot.error}',
                   textAlign: TextAlign.center,
                 ),
               ),
             );
           }
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
 
-          final players = snapshot.data ?? [];
+          final players = snapshot.data!.docs.map((d) {
+            final data = d.data();
+            final stat = _PlayerStat(d.id)
+              ..name = (data['name'] ?? 'Player').toString()
+              ..matches = ((data['matches'] ?? 0) as num).toInt()
+              ..wins = ((data['wins'] ?? 0) as num).toInt()
+              ..kills = ((data['kills'] ?? 0) as num).toInt();
+            return stat;
+          }).toList()
+            ..sort((a, b) {
+              if (b.wins != a.wins) return b.wins.compareTo(a.wins);
+              if (b.kills != a.kills) return b.kills.compareTo(a.kills);
+              return a.matches.compareTo(b.matches);
+            });
+          final topPlayers = players.take(10).toList();
 
-          if (players.isEmpty) {
+          if (topPlayers.isEmpty) {
             return RefreshIndicator(
               onRefresh: refresh,
               child: ListView(
@@ -150,9 +121,9 @@ class _RankTabState extends State<RankTab> {
             child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(16),
-              itemCount: players.length,
+              itemCount: topPlayers.length,
               itemBuilder: (context, i) {
-                final p = players[i];
+                final p = topPlayers[i];
                 final isMe = p.uid == myUid;
 
                 return Card(

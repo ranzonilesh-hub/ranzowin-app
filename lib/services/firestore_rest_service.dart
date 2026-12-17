@@ -146,6 +146,20 @@ class FirestoreRestService {
     return jsonDecode(response.body) as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>?> getPublicDocument(String path) async {
+    final user = FirebaseAuth.instance.currentUser;
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (user != null) {
+      headers['Authorization'] = 'Bearer ${await user.getIdToken()}';
+    }
+    final response = await http.get(_uri(path), headers: headers);
+    if (response.statusCode == 404) return null;
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Firestore read failed (${response.statusCode})');
+    }
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
   Map<String, dynamic> writeDocument(
     String path,
     Map<String, dynamic> fields, {

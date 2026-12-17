@@ -5,8 +5,8 @@ import 'package:arena_app/services/app_update_service.dart';
 
 void main() {
   test('app version and build match the next release', () {
-    expect(kAppVersion, '1.0.15');
-    expect(kAppBuildNumber, 16);
+    expect(kAppVersion, '1.0.16');
+    expect(kAppBuildNumber, 17);
   });
 
   group('AppUpdateConfig', () {

@@ -8,6 +8,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'payment_config.dart';
+import '../services/firestore_rest_service.dart';
 
 class AddCoinsScreen extends StatefulWidget {
   const AddCoinsScreen({super.key});
@@ -32,8 +33,50 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
   int remaining = 0;
   bool qrActive = false;
   bool isSubmitting = false;
+  bool _paymentSettingsLoaded = false;
+  bool _loadingPaymentSettings = false;
+  String? _paymentSettingsError;
+  PaymentSettings _paymentSettings = PaymentSettings.defaults;
+  Timer? _paymentSettingsTimer;
 
   int? get typedAmount => int.tryParse(amountController.text.trim());
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPaymentSettings();
+    _paymentSettingsTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _loadPaymentSettings(),
+    );
+  }
+
+  Future<void> _loadPaymentSettings() async {
+    if (_loadingPaymentSettings) return;
+    _loadingPaymentSettings = true;
+    try {
+      final rest = FirestoreRestService();
+      final document = await rest
+          .getDocument('config/payment')
+          .timeout(const Duration(seconds: 12));
+      final rawFields = document?['fields'];
+      final fields = rawFields is Map
+          ? rest.decodeFields(Map<String, dynamic>.from(rawFields))
+          : null;
+      final settings = PaymentSettings.fromMap(fields);
+      if (!mounted) return;
+      setState(() {
+        _paymentSettings = settings;
+        _paymentSettingsLoaded = true;
+        _paymentSettingsError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _paymentSettingsError = error.toString());
+    } finally {
+      _loadingPaymentSettings = false;
+    }
+  }
 
   bool get amountValid =>
       typedAmount != null &&
@@ -53,9 +96,10 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
   }
 
   String get upiLink {
-    final pn = Uri.encodeComponent(PaymentConfig.payeeName);
+    final pn = Uri.encodeComponent(_paymentSettings.payeeName);
+    final pa = Uri.encodeComponent(_paymentSettings.upiId);
     final tn = Uri.encodeComponent('RANZOWIN coins');
-    return 'upi://pay?pa=${PaymentConfig.upiId}&pn=$pn'
+    return 'upi://pay?pa=$pa&pn=$pn'
         '&am=${rupees(sessionPaise!)}&cu=INR&tn=$tn';
   }
 
@@ -67,6 +111,10 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
 
   // ===== Naya QR banao (timer shuru) =====
   void makeQr() {
+    if (!_paymentSettingsLoaded) {
+      showMessage('Payment settings sync nahi hui. Network check karke retry karo.');
+      return;
+    }
     if (!amountValid) {
       showMessage(
         'Rakam ₹${PaymentConfig.minDeposit} se ₹${PaymentConfig.maxDeposit} ke beech likho',
@@ -191,6 +239,7 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
   @override
   void dispose() {
     timer?.cancel();
+    _paymentSettingsTimer?.cancel();
     amountController.dispose();
     utrController.dispose();
     super.dispose();
@@ -234,6 +283,31 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
             ),
+            if (!_paymentSettingsLoaded) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Website se payment settings sync ho rahi hain...',
+                      style: TextStyle(color: Colors.amber),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _loadingPaymentSettings
+                        ? null
+                        : _loadPaymentSettings,
+                    icon: const Icon(Icons.refresh),
+                    tooltip: 'Retry payment settings',
+                  ),
+                ],
+              ),
+              if (_paymentSettingsError != null)
+                Text(
+                  'Payment settings load nahi hui: $_paymentSettingsError',
+                  style: const TextStyle(color: Colors.redAccent),
+                ),
+            ],
             const SizedBox(height: 20),
 
             // ===== Rakam =====
@@ -275,7 +349,8 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
                     backgroundColor: Colors.red,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: amountValid ? makeQr : null,
+                  onPressed:
+                      amountValid && _paymentSettingsLoaded ? makeQr : null,
                   icon: const Icon(Icons.qr_code_2),
                   label: const Text(
                     'QR BANAO',
@@ -305,12 +380,26 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
                   ),
-                  child: QrImageView(
-                    data: upiLink,
-                    version: QrVersions.auto,
-                    size: 220,
-                    backgroundColor: Colors.white,
-                  ),
+                  child: _paymentSettings.qrImageUrl.isEmpty
+                      ? QrImageView(
+                          data: upiLink,
+                          version: QrVersions.auto,
+                          size: 220,
+                          backgroundColor: Colors.white,
+                        )
+                      : Image.network(
+                          _paymentSettings.qrImageUrl,
+                          width: 220,
+                          height: 220,
+                          fit: BoxFit.contain,
+                          errorBuilder: (context, error, stackTrace) =>
+                              QrImageView(
+                                data: upiLink,
+                                version: QrVersions.auto,
+                                size: 220,
+                                backgroundColor: Colors.white,
+                              ),
+                        ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -367,7 +456,7 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
                 children: [
                   Flexible(
                     child: Text(
-                      'UPI ID: ${PaymentConfig.upiId}',
+                      'UPI ID: ${_paymentSettings.upiId}',
                       style: const TextStyle(color: Colors.grey),
                     ),
                   ),
@@ -376,7 +465,7 @@ class _AddCoinsScreenState extends State<AddCoinsScreen> {
                     tooltip: 'UPI ID copy karo',
                     onPressed: () async {
                       await Clipboard.setData(
-                        const ClipboardData(text: PaymentConfig.upiId),
+                        ClipboardData(text: _paymentSettings.upiId),
                       );
                       showMessage('UPI ID copy ho gayi');
                     },

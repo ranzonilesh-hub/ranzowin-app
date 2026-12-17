@@ -1,6 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
-
 import '../services/firestore_rest_service.dart';
 
 class RuleSection {
@@ -106,21 +103,15 @@ class ModeRules {
     String label,
   ) async {
     Map<String, dynamic>? modeRule;
-    if (kIsWeb) {
-      final rest = FirestoreRestService();
-      final document = await rest.getDocument('config/mode_rules');
-      if (document != null && document['fields'] is Map) {
-        final data = rest.decodeFields(
-          Map<String, dynamic>.from(document['fields'] as Map),
-        );
-        modeRule = _modeRule(data['modeRules'], game, label);
-      }
-    } else {
-      final document = await FirebaseFirestore.instance
-          .collection('config')
-          .doc('mode_rules')
-          .get();
-      modeRule = _modeRule(document.data()?['modeRules'], game, label);
+    final rest = FirestoreRestService();
+    final document = await rest
+        .getDocument('config/mode_rules')
+        .timeout(const Duration(seconds: 12));
+    if (document != null && document['fields'] is Map) {
+      final data = rest.decodeFields(
+        Map<String, dynamic>.from(document['fields'] as Map),
+      );
+      modeRule = _modeRule(data['modeRules'], game, label);
     }
 
     return fromAdminRule(label, modeRule);
