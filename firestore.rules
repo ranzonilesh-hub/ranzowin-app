@@ -397,16 +397,6 @@ service cloud.firestore {
                         && request.auth.uid == uid
                         && request.resource.data.get('role', 'player') == resource.data.get('role', 'player'));
 
-      match /fcm_tokens/{token} {
-        allow read, list: if false;
-        allow create, update: if request.auth != null
-          && request.auth.uid == uid
-          && token.size() >= 1
-          && token.size() <= 512
-          && request.resource.data.keys().hasOnly(['updatedAt'])
-          && request.resource.data.updatedAt == request.time;
-        allow delete: if request.auth != null && request.auth.uid == uid;
-      }
     }
 
     match /profiles/{uid} {
@@ -514,24 +504,34 @@ service cloud.firestore {
       }
 
       match /room_notification_requests/{requestId} {
-        allow read, list: if isAdmin();
+        allow read, list: if isAdmin()
+          || (request.auth != null
+              && request.auth.uid in get(tPath(id)).data.get('players', []));
         allow create: if isAdmin()
           && requestId.matches('^room_[0-9]{13}$')
           && request.resource.data.keys().hasOnly([
-            'requestedBy', 'scheduledFor', 'status', 'attempts', 'createdAt'
+            'requestedBy', 'scheduledFor', 'status', 'sentPlayerCount', 'sentAt'
           ])
           && request.resource.data.requestedBy == request.auth.uid
           && request.resource.data.scheduledFor == get(tPath(id)).data.dateTime
-          && request.resource.data.status == 'pending'
-          && request.resource.data.attempts == 1
-          && request.resource.data.createdAt == request.time;
-        allow update: if isAdmin()
-          && resource.data.status == 'failed'
-          && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'attempts', 'updatedAt'])
-          && request.resource.data.status == 'pending'
-          && request.resource.data.attempts == resource.data.attempts + 1
-          && request.resource.data.updatedAt == request.time;
+          && request.resource.data.status == 'sent'
+          && request.resource.data.sentPlayerCount is int
+          && request.resource.data.sentPlayerCount >= 1
+          && request.resource.data.sentAt == request.time;
+        allow update, delete: if false;
+
+        match /seen/{uid} {
+          allow read: if request.auth != null
+            && request.auth.uid == uid
+            && get(/databases/$(database)/documents/tournaments/$(id)/room_notification_requests/$(requestId)).data.status == 'sent';
+          allow create: if request.auth != null
+            && request.auth.uid == uid
+            && request.resource.data.keys().hasOnly(['seenAt'])
+            && request.resource.data.seenAt == request.time
+            && get(/databases/$(database)/documents/tournaments/$(id)/room_notification_requests/$(requestId)).data.status == 'sent'
+            && request.auth.uid in get(tPath(id)).data.get('players', []);
+          allow update, delete: if false;
+        }
         allow delete: if false;
       }
     }

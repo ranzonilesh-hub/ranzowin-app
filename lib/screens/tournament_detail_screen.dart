@@ -77,7 +77,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
         .collection('tournaments')
         .doc(widget.tournamentId)
         .collection('room_notification_requests')
-        .orderBy('createdAt', descending: true)
+        .orderBy('sentAt', descending: true)
         .limit(1)
         .snapshots();
   }
@@ -206,30 +206,21 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           .doc('room_${startAt.millisecondsSinceEpoch}');
       await db.runTransaction((transaction) async {
         final request = await transaction.get(requestRef);
-        final oldData = request.data();
-        if (request.exists &&
-            (oldData?['status'] ?? '').toString() != 'failed') {
+        if (request.exists) {
           throw StateError('Room notification already requested');
         }
 
-        if (!request.exists) {
-          transaction.set(requestRef, {
-            'requestedBy': FirebaseAuth.instance.currentUser?.uid ?? '',
-            'scheduledFor': Timestamp.fromDate(startAt),
-            'status': 'pending',
-            'attempts': 1,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-        } else {
-          final attempts = (oldData?['attempts'] as num?)?.toInt() ?? 1;
-          transaction.update(requestRef, {
-            'status': 'pending',
-            'attempts': attempts + 1,
-            'updatedAt': FieldValue.serverTimestamp(),
-          });
-        }
+        transaction.set(requestRef, {
+          'requestedBy': FirebaseAuth.instance.currentUser?.uid ?? '',
+          'scheduledFor': Timestamp.fromDate(startAt),
+          'status': 'sent',
+          'sentPlayerCount': players.length,
+          'sentAt': FieldValue.serverTimestamp(),
+        });
       });
-      showMessage('Joined players ko room details bhejne ki request bhej di');
+      showMessage(
+        'In-app room alert publish ho gayi. Players ko app khuli hone par popup dikhega.',
+      );
     } catch (e) {
       showMessage(
         e is StateError
@@ -679,10 +670,7 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
               final requestStatus = requestMatchesMatch
                   ? (latest?['status'] ?? '').toString()
                   : '';
-              final canRetry = requestStatus == 'failed';
               final alreadySent = requestStatus == 'sent';
-              final isPending =
-                  requestStatus == 'pending' || requestStatus == 'sending';
               final inWindow =
                   startAt != null &&
                   (data['status'] ?? 'upcoming').toString() == 'upcoming' &&
@@ -695,18 +683,13 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                   inWindow &&
                   players.isNotEmpty &&
                   !alreadySent &&
-                  !isPending &&
                   !isSendingRoomNotification;
               final startLabel = startAt == null
                   ? 'Match start time set nahi hai'
                   : formatMatchCountdown(startAt, DateTime.now());
               final statusMessage = alreadySent
-                  ? 'Room details ${latest?['sentPlayerCount'] ?? 0} joined players ko bhej di gayi'
-                  : isPending
-                  ? 'Room details bheji ja rahi hain...'
-                  : requestStatus == 'failed'
-                  ? 'Pichhli koshish fail hui: ${latest?['error'] ?? 'unknown error'}'
-                  : 'Button sirf match live hone se 7 minute pehle unlock hoga';
+                  ? 'In-app alert ${latest?['sentPlayerCount'] ?? 0} joined players ke liye publish ho gayi'
+                  : 'Players ko popup tab dikhega jab RANZOWIN app khuli hogi';
 
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -736,12 +719,10 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
                       icon: const Icon(Icons.notifications_active),
                       label: Text(
                         isSendingRoomNotification
-                            ? 'SENDING...'
-                            : canRetry
-                            ? 'RETRY ROOM DETAILS NOTIFICATION'
+                            ? 'PUBLISHING...'
                             : alreadySent
-                            ? 'ROOM DETAILS SENT'
-                            : 'SEND ROOM DETAILS TO JOINED PLAYERS',
+                            ? 'ROOM ALERT PUBLISHED'
+                            : 'PUBLISH ROOM ALERT TO JOINED PLAYERS',
                         textAlign: TextAlign.center,
                       ),
                     ),

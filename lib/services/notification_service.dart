@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -14,127 +13,225 @@ import '../screens/tournament_ui.dart';
 class NotificationService {
   static StreamSubscription<RemoteMessage>? _openedAppSub;
   static StreamSubscription<RemoteMessage>? _foregroundMessageSub;
-  static StreamSubscription<String>? _tokenRefreshSub;
-  static StreamSubscription<String>? _tokenUnregisteredSub;
   static StreamSubscription<User?>? _authUserSub;
-  static String? _registeredUid;
-  static String? _registeredToken;
+  static final Map<
+    String,
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>
+  >
+  _roomAlertSubscriptions = {};
+  static final Set<String> _activeRoomAlerts = {};
+  static String? _roomWatchUid;
   static bool _showingForegroundMessage = false;
 
   // Login ke baad ek baar chalta hai
   static Future<void> init() async {
+    final messaging = FirebaseMessaging.instance;
     try {
-      final messaging = FirebaseMessaging.instance;
-
-      // Notification dikhane ki permission maango
       await messaging.requestPermission(alert: true, badge: true, sound: true);
+    } catch (error) {
+      debugPrint('Notification permission request failed: $error');
+    }
 
-      _openedAppSub ??= FirebaseMessaging.onMessageOpenedApp.listen(
-        _handleMessageAction,
-      );
-      _foregroundMessageSub ??= FirebaseMessaging.onMessage.listen(
-        _showForegroundMessage,
-      );
-      if (!kIsWeb) {
-        _authUserSub ??= FirebaseAuth.instance.authStateChanges().listen((
-          user,
-        ) {
-          unawaited(_syncDeviceRegistration(messaging, user?.uid));
-        });
+    _openedAppSub ??= FirebaseMessaging.onMessageOpenedApp.listen(
+      _handleMessageAction,
+    );
+    _foregroundMessageSub ??= FirebaseMessaging.onMessage.listen(
+      _showForegroundMessage,
+    );
+    _authUserSub ??= FirebaseAuth.instance.authStateChanges().listen((user) {
+      final uid = user?.uid;
+      if (uid == null) {
+        unawaited(_clearRoomAlertSubscriptions());
+      } else {
+        unawaited(_watchJoinedTournaments(uid, messaging));
       }
+    });
 
-      // Sabhi players ke liye announcement topic
+    try {
       await messaging.subscribeToTopic('all');
+    } catch (error) {
+      debugPrint('Announcement topic subscription failed: $error');
+    }
 
-      // Agar player ne kisi push notification (e.g. app update) par tap karke app khola ho
+    try {
       final initialMsg = await messaging.getInitialMessage();
       if (initialMsg != null) {
         await _handleMessageAction(initialMsg);
       }
+    } catch (error) {
+      debugPrint('Initial notification could not be handled: $error');
+    }
 
-      // Jin tournaments mein pehle se joined ho, unke topics bhi jod do
-      final uid = FirebaseAuth.instance.currentUser?.uid;
-      if (uid != null) {
-        final snap = await FirebaseFirestore.instance
-            .collection('tournaments')
-            .where('players', arrayContains: uid)
-            .limit(50)
-            .get();
-
-        for (final d in snap.docs) {
-          final status = normalizeTournamentStatus(d.data()['status']);
-          if (status == 'completed' || status == 'cancelled') continue;
-          await messaging.subscribeToTopic('t_${d.id}');
-        }
-      }
-    } catch (_) {
-      // Notification fail ho to app chalta rahe
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      await _watchJoinedTournaments(uid, messaging);
     }
   }
 
-  static Future<void> _syncDeviceRegistration(
+  static Future<void> _watchJoinedTournaments(
+    String uid,
     FirebaseMessaging messaging,
-    String? uid,
   ) async {
-    if (_registeredUid == uid) return;
-    final oldUid = _registeredUid;
-    final oldToken = _registeredToken;
-    await _tokenRefreshSub?.cancel();
-    await _tokenUnregisteredSub?.cancel();
-    _registeredUid = uid;
-    _registeredToken = null;
-
-    if (oldUid != null && oldToken != null) {
-      await _deleteToken(oldUid, oldToken);
-    }
-    if (uid == null) return;
-    if (oldToken != null) {
-      await _saveToken(uid, oldToken);
-      _registeredToken = oldToken;
-    }
+    if (_roomWatchUid == uid) return;
+    _roomWatchUid = uid;
+    final oldSubscriptions = _roomAlertSubscriptions.values.toList();
+    _roomAlertSubscriptions.clear();
+    await Future.wait(
+      oldSubscriptions.map((subscription) => subscription.cancel()),
+    );
 
     try {
-      _tokenRefreshSub = messaging.onRegistered.listen((token) {
-        if (FirebaseAuth.instance.currentUser?.uid == uid) {
-          _registeredToken = token;
-          unawaited(_saveToken(uid, token));
+      final tournaments = await FirebaseFirestore.instance
+          .collection('tournaments')
+          .where('players', arrayContains: uid)
+          .limit(50)
+          .get();
+      if (_roomWatchUid != uid) return;
+
+      for (final tournament in tournaments.docs) {
+        final status = normalizeTournamentStatus(tournament.data()['status']);
+        if (status == 'completed' || status == 'cancelled') continue;
+        try {
+          await messaging.subscribeToTopic('t_${tournament.id}');
+        } catch (error) {
+          debugPrint('Tournament topic subscription failed: $error');
         }
-      });
-      _tokenUnregisteredSub = messaging.onUnregistered.listen((token) {
-        if (FirebaseAuth.instance.currentUser?.uid == uid) {
-          _registeredToken = null;
-          unawaited(_deleteToken(uid, token));
-        }
-      });
-      await messaging.register();
-    } catch (_) {
-      // FCM token registration must not block login.
+        _watchTournamentRoomAlerts(uid, tournament.id);
+      }
+    } catch (error) {
+      debugPrint('Joined match alerts could not be loaded: $error');
     }
   }
 
-  static Future<void> _saveToken(String uid, String token) async {
-    try {
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .collection('fcm_tokens')
-          .doc(token)
-          .set({'updatedAt': FieldValue.serverTimestamp()});
-    } catch (error) {
-      debugPrint('FCM token could not be saved: $error');
-    }
+  static Future<void> _clearRoomAlertSubscriptions() async {
+    _roomWatchUid = null;
+    final subscriptions = _roomAlertSubscriptions.values.toList();
+    _roomAlertSubscriptions.clear();
+    await Future.wait(
+      subscriptions.map((subscription) => subscription.cancel()),
+    );
   }
 
-  static Future<void> _deleteToken(String uid, String token) async {
+  static void _watchTournamentRoomAlerts(String uid, String tournamentId) {
+    if (_roomAlertSubscriptions.containsKey(tournamentId)) return;
+    final stream = FirebaseFirestore.instance
+        .collection('tournaments')
+        .doc(tournamentId)
+        .collection('room_notification_requests')
+        .where('status', isEqualTo: 'sent')
+        .snapshots();
+    _roomAlertSubscriptions[tournamentId] = stream.listen(
+      (snapshot) {
+        for (final request in snapshot.docs) {
+          unawaited(
+            _showRoomDetailsAlert(
+              uid,
+              tournamentId,
+              request.id,
+              request.data(),
+            ),
+          );
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Joined match alert stream failed: $error');
+      },
+    );
+  }
+
+  static Future<void> _showRoomDetailsAlert(
+    String uid,
+    String tournamentId,
+    String requestId,
+    Map<String, dynamic> request,
+  ) async {
+    final alertKey = '$tournamentId/$requestId/$uid';
+    if (_activeRoomAlerts.contains(alertKey) ||
+        FirebaseAuth.instance.currentUser?.uid != uid) {
+      return;
+    }
+    _activeRoomAlerts.add(alertKey);
+
     try {
-      await FirebaseFirestore.instance
-          .collection('users')
-          .doc(uid)
-          .collection('fcm_tokens')
-          .doc(token)
-          .delete();
+      final sentAt = (request['sentAt'] as Timestamp?)?.toDate();
+      if (sentAt == null ||
+          DateTime.now().difference(sentAt) > const Duration(minutes: 30)) {
+        return;
+      }
+
+      final requestRef = FirebaseFirestore.instance
+          .collection('tournaments')
+          .doc(tournamentId)
+          .collection('room_notification_requests')
+          .doc(requestId);
+      final seenRef = requestRef.collection('seen').doc(uid);
+      final room = await FirebaseFirestore.instance
+          .collection('tournaments')
+          .doc(tournamentId)
+          .collection('private')
+          .doc('room')
+          .get();
+      final roomData = room.data();
+      final roomId = (roomData?['roomId'] ?? '').toString().trim();
+      final roomPassword = (roomData?['roomPassword'] ?? '').toString().trim();
+      if (roomId.isEmpty || roomPassword.isEmpty) return;
+
+      final navigator = appNavigatorKey.currentState;
+      if (navigator == null) {
+        _activeRoomAlerts.remove(alertKey);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          unawaited(
+            _showRoomDetailsAlert(uid, tournamentId, requestId, request),
+          );
+        });
+        return;
+      }
+
+      final shouldShow = await FirebaseFirestore.instance.runTransaction<bool>((
+        transaction,
+      ) async {
+        final seen = await transaction.get(seenRef);
+        if (seen.exists) return false;
+        transaction.set(seenRef, {'seenAt': FieldValue.serverTimestamp()});
+        return true;
+      });
+      if (!shouldShow) return;
+
+      final tournament = await FirebaseFirestore.instance
+          .collection('tournaments')
+          .doc(tournamentId)
+          .get();
+      if (!navigator.mounted) return;
+      final title = (tournament.data()?['name'] ?? 'Match').toString();
+      await showDialog<void>(
+        context: navigator.context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('$title room details'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Match live hone wala hai. Room mein join karein:'),
+                const SizedBox(height: 12),
+                SelectableText('Room ID: $roomId'),
+                const SizedBox(height: 8),
+                SelectableText('Room Password: $roomPassword'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
     } catch (error) {
-      debugPrint('Unregistered FCM token could not be removed: $error');
+      debugPrint('Joined player room alert could not be shown: $error');
+    } finally {
+      _activeRoomAlerts.remove(alertKey);
     }
   }
 
@@ -197,9 +294,13 @@ class NotificationService {
 
   // Kisi tournament mein join karne par us tournament ka topic jodo
   static Future<void> subscribeToTournament(String tournamentId) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
     try {
       await FirebaseMessaging.instance.subscribeToTopic('t_$tournamentId');
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('Tournament topic subscription failed: $error');
+    }
+    if (uid != null) _watchTournamentRoomAlerts(uid, tournamentId);
   }
 }
 

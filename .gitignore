@@ -53,5 +53,4 @@ android/app/ranzowin-release.jks
 .firebase/
 /android/build/
 /android/app/build/
-/functions/node_modules/
 *.apk
