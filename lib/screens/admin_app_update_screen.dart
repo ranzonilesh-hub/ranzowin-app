@@ -83,7 +83,7 @@ class _AdminAppUpdateScreenState extends State<AdminAppUpdateScreen> {
     final url = _urlCtrl.text.trim();
 
     if (version.isEmpty) {
-      _showMsg('Version likho (jaise 1.0.14)');
+      _showMsg('Version likho (jaise 1.0.15)');
       return;
     }
     if (build == null || build < 1) {
@@ -155,7 +155,7 @@ class _AdminAppUpdateScreenState extends State<AdminAppUpdateScreen> {
                           controller: _versionCtrl,
                           decoration: const InputDecoration(
                             labelText: 'Latest Version',
-                            hintText: '1.0.14',
+                            hintText: '1.0.15',
                             border: OutlineInputBorder(),
                           ),
                         ),

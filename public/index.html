@@ -891,11 +891,11 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         <div>
                             <label class="text-[11px] text-slate-400">Latest Version</label>
-                            <input id="adminAppVersionInput" type="text" placeholder="1.0.14" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
+                            <input id="adminAppVersionInput" type="text" placeholder="1.0.15" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
                         </div>
                         <div>
                             <label class="text-[11px] text-slate-400">Latest Build #</label>
-                            <input id="adminAppBuildInput" type="number" min="1" placeholder="15" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
+                            <input id="adminAppBuildInput" type="number" min="1" placeholder="16" class="w-full mt-1 bg-[#180505] border border-red-900/50 rounded-lg px-2.5 py-2 text-xs text-white">
                         </div>
                         <div>
                             <label class="text-[11px] text-slate-400">Min Supported Build</label>
@@ -3251,8 +3251,8 @@ WHATSAPP 9026946281`;
             const uEl = document.getElementById("adminAppUpdateUrlInput");
             const fEl = document.getElementById("adminAppForceUpdateCheck");
             if (!vEl || !bEl) return;
-            vEl.value = vEl.value || "1.0.14";
-            bEl.value = bEl.value || "15";
+            vEl.value = vEl.value || "1.0.15";
+            bEl.value = bEl.value || "16";
             mbEl.value = mbEl.value || "0";
             tEl.value = tEl.value || "New App Update Available!";
             mEl.value = mEl.value || "RANZOWIN ka naya version aa gaya hai. Behtar speed aur naye features ke liye abhi update karein.";
@@ -3282,7 +3282,7 @@ WHATSAPP 9026946281`;
             const downloadUrl = (document.getElementById("adminAppUpdateUrlInput").value || "").trim() || "https://ranzowin.web.app/download.html";
             const forceUpdate = Boolean(document.getElementById("adminAppForceUpdateCheck").checked);
 
-            if (!latestVersion) { showToast("Latest version daalo (e.g. 1.0.14)", "error"); return; }
+            if (!latestVersion) { showToast("Latest version daalo (e.g. 1.0.15)", "error"); return; }
             if (!latestBuild || latestBuild < 1) { showToast("Latest build number 1 ya usse bada hona chahiye", "error"); return; }
             if (!/^https?:\/\//i.test(downloadUrl)) { showToast("Valid download URL daalo (https://...)", "error"); return; }
             if (!fb.ready || !fb.fsMod || !fb.currentUser) { showToast("Admin cloud login zaroori hai", "error"); return; }

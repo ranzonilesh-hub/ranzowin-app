@@ -1,6 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../services/firestore_rest_service.dart';
@@ -39,49 +37,31 @@ class _RoleGateState extends State<RoleGate> {
   Future<String> getRole() async {
     await RegistrationCoordinator.waitIfPending();
 
-    if (kIsWeb) {
-      final rest = FirestoreRestService();
-      final userDoc = await rest
-          .getDocument('users/${widget.user.uid}')
-          .timeout(const Duration(seconds: 12));
+    final rest = FirestoreRestService();
+    final userDoc = await rest
+        .getDocument('users/${widget.user.uid}')
+        .timeout(const Duration(seconds: 12));
 
-      if (userDoc == null) {
-        await rest
-            .commitWrites([
-              rest.writeDocument(
-                'users/${widget.user.uid}',
-                {
-                  'email': widget.user.email ?? '',
-                  'role': 'player',
-                },
-                serverTimestampFields: const ['createdAt'],
-              ),
-            ])
-            .timeout(const Duration(seconds: 12));
-        return 'player';
-      }
-
-      final role = userDoc['fields']?['role']?['stringValue'];
-      return role is String ? role : 'player';
-    }
-
-    final ref = FirebaseFirestore.instance
-        .collection('users')
-        .doc(widget.user.uid);
-    final doc = await ref.get();
-
-    if (!doc.exists) {
+    if (userDoc == null) {
       // Naya user: by default player banega
       // merge: true isliye ki Register screen ka data overwrite na ho
-      await ref.set({
-        'email': widget.user.email,
-        'role': 'player',
-        'createdAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      await rest
+          .commitWrites([
+            rest.writeDocument(
+              'users/${widget.user.uid}',
+              {
+                'email': widget.user.email ?? '',
+                'role': 'player',
+              },
+              serverTimestampFields: const ['createdAt'],
+            ),
+          ])
+          .timeout(const Duration(seconds: 12));
       return 'player';
     }
 
-    return (doc.data()?['role'] ?? 'player').toString();
+    final role = userDoc['fields']?['role']?['stringValue'];
+    return role is String ? role : 'player';
   }
 
   @override
@@ -105,6 +85,13 @@ class _RoleGateState extends State<RoleGate> {
                   children: [
                     Text('Error: ${snapshot.error}'),
                     const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: () {
+                        setState(() => roleFuture = getRole());
+                      },
+                      child: const Text('Retry'),
+                    ),
+                    const SizedBox(height: 8),
                     ElevatedButton(
                       onPressed: () => FirebaseAuth.instance.signOut(),
                       child: const Text('Logout'),
